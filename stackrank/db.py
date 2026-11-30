@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Iterator
 
+from .history import describe_tiers_change
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY,           -- student Andrew ID
@@ -36,6 +38,18 @@ CREATE TABLE IF NOT EXISTS merge_state (
     final_version INTEGER NOT NULL DEFAULT 0,
     final_released_at TEXT         -- set while the final list is released to the teams
 );
+CREATE TABLE IF NOT EXISTS snapshots (   -- a team's ranking after each change
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    team TEXT NOT NULL CHECK (team IN ('A', 'B')),
+    created_at TEXT NOT NULL,
+    event TEXT NOT NULL,           -- what changed, e.g. 'Moved "X" to #3'
+    status TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    tiers_json TEXT NOT NULL,
+    notes_json TEXT NOT NULL,
+    items_json TEXT NOT NULL       -- [{"id", "title", "mentor", "anchor"}]: the team's projects at the time
+);
+CREATE INDEX IF NOT EXISTS snapshots_team ON snapshots (team, id);
 INSERT OR IGNORE INTO rankings (team) VALUES ('A'), ('B');
 INSERT OR IGNORE INTO merge_state (id) VALUES (1);
 """
@@ -80,6 +94,23 @@ class MergeState:
     @property
     def released(self) -> bool:
         return self.final_released_at is not None and self.final_tiers is not None
+
+
+@dataclass
+class Snapshot:
+    id: int
+    team: str
+    created_at: str
+    event: str
+    status: str
+    version: int
+    tiers: list[list[str]]
+    notes: dict[str, str]
+    items: list[dict]  # the team's projects (id, title, mentor, anchor) at the time
+
+    @property
+    def ranked(self) -> int:
+        return sum(len(t) for t in self.tiers)
 
 
 class VersionConflict(Exception):
@@ -153,6 +184,7 @@ class Store:
 
     @staticmethod
     def _reset_rankings(c: sqlite3.Connection) -> None:
+        c.execute("DELETE FROM snapshots")
         c.execute(
             "UPDATE rankings SET tiers_json='[]', notes_json='{}', status='draft', "
             "version=version+1, updated_at=NULL"
@@ -185,6 +217,7 @@ class Store:
 
     def save_tiers(self, team: str, tiers: list[list[str]], version: int) -> int:
         with self.tx() as c:
+            old = json.loads(c.execute("SELECT tiers_json FROM rankings WHERE team=?", (team,)).fetchone()[0])
             cur = c.execute(
                 "UPDATE rankings SET tiers_json=?, version=version+1, updated_at=? "
                 "WHERE team=? AND version=? AND status='draft'",
@@ -192,6 +225,8 @@ class Store:
             )
             if cur.rowcount == 0:
                 raise VersionConflict()
+            titles = dict(c.execute("SELECT id, title FROM projects").fetchall())
+            self._snapshot(c, team, describe_tiers_change(old, tiers, titles))
             return c.execute("SELECT version FROM rankings WHERE team=?", (team,)).fetchone()[0]
 
     def set_title(self, team: str, pid: str, title: str) -> None:
@@ -200,7 +235,11 @@ class Store:
             r = c.execute("SELECT status FROM rankings WHERE team=?", (team,)).fetchone()
             if r["status"] != "draft":
                 raise VersionConflict()
+            old = c.execute("SELECT title FROM projects WHERE id=?", (pid,)).fetchone()
+            if old is None or old[0] == title:
+                return
             c.execute("UPDATE projects SET title=? WHERE id=?", (title, pid))
+            self._snapshot(c, team, f"Renamed “{old[0]}” to “{title}”")
 
     def save_note(self, team: str, pid: str, note: str) -> None:
         with self.tx() as c:
@@ -208,6 +247,9 @@ class Store:
             if r["status"] != "draft":
                 raise VersionConflict()
             notes = json.loads(r["notes_json"])
+            if notes.get(pid, "") == (note if note.strip() else ""):
+                return
+            had = pid in notes
             if note.strip():
                 notes[pid] = note
             else:
@@ -215,11 +257,18 @@ class Store:
             c.execute(
                 "UPDATE rankings SET notes_json=?, updated_at=? WHERE team=?", (json.dumps(notes), _now(), team)
             )
+            title = c.execute("SELECT title FROM projects WHERE id=?", (pid,)).fetchone()[0]
+            verb = "Edited" if had and pid in notes else "Added" if pid in notes else "Removed"
+            self._snapshot(c, team, f"{verb} note on “{title}”")
 
     def set_status(self, team: str, status: str, version: int | None = None) -> None:
         with self.tx() as c:
             if version is None:
-                c.execute("UPDATE rankings SET status=?, version=version+1 WHERE team=?", (status, team))
+                cur = c.execute(
+                    "UPDATE rankings SET status=?, version=version+1 WHERE team=? AND status!=?", (status, team, status)
+                )
+                if cur.rowcount == 0:
+                    return
             else:
                 cur = c.execute(
                     "UPDATE rankings SET status=?, version=version+1 WHERE team=? AND version=?",
@@ -227,6 +276,49 @@ class Store:
                 )
                 if cur.rowcount == 0:
                     raise VersionConflict()
+            self._snapshot(c, team, "Submitted" if status == "submitted" else "Unlocked by the admin")
+
+    # ----------------------------------------------------------- snapshots
+    @staticmethod
+    def _snapshot(c: sqlite3.Connection, team: str, event: str) -> None:
+        """Record the team's ranking as it stands now (call inside the changing transaction)."""
+        r = c.execute("SELECT tiers_json, notes_json, status, version FROM rankings WHERE team=?", (team,)).fetchone()
+        mine = ("both", team)
+        items = [
+            {"id": p["id"], "title": p["title"], "mentor": p["mentor"], "anchor": p["assigned"] == "both"}
+            for p in c.execute(
+                "SELECT id, title, mentor, assigned FROM projects WHERE assigned IN (?, ?) ORDER BY ord", mine
+            )
+        ]
+        c.execute(
+            "INSERT INTO snapshots (team, created_at, event, status, version, tiers_json, notes_json, items_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (team, _now(), event, r["status"], r["version"], r["tiers_json"], r["notes_json"], json.dumps(items)),
+        )
+
+    @staticmethod
+    def _snap(r: sqlite3.Row) -> Snapshot:
+        return Snapshot(
+            id=r["id"], team=r["team"], created_at=r["created_at"], event=r["event"], status=r["status"],
+            version=r["version"], tiers=json.loads(r["tiers_json"]), notes=json.loads(r["notes_json"]),
+            items=json.loads(r["items_json"]),
+        )
+
+    def snapshots(self, team: str) -> list[Snapshot]:
+        """All of a team's snapshots, newest first."""
+        with self.tx() as c:
+            rows = c.execute("SELECT * FROM snapshots WHERE team=? ORDER BY id DESC", (team,)).fetchall()
+        return [self._snap(r) for r in rows]
+
+    def snapshot(self, sid: int) -> tuple[Snapshot, int | None, int | None] | None:
+        """A snapshot plus the ids of the team's previous and next ones."""
+        with self.tx() as c:
+            r = c.execute("SELECT * FROM snapshots WHERE id=?", (sid,)).fetchone()
+            if r is None:
+                return None
+            prev = c.execute("SELECT MAX(id) FROM snapshots WHERE team=? AND id<?", (r["team"], sid)).fetchone()[0]
+            nxt = c.execute("SELECT MIN(id) FROM snapshots WHERE team=? AND id>?", (r["team"], sid)).fetchone()[0]
+        return self._snap(r), prev, nxt
 
     # --------------------------------------------------------------- merge
     def merge_state(self) -> MergeState:

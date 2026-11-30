@@ -344,3 +344,53 @@ def test_finalize_releases_final_list_to_teams(app):
     admin.post("/merge/final/release", data={"released": "1"})
     upload(admin, "title,student_andrew_id,mentor_name,assigned\nQ,q,M,both\n", confirm="RESET")
     assert "released the final list yet" in a.get("/final").text
+
+
+def test_snapshots_after_every_change(app):
+    admin = login(app, "admin")
+    upload(admin)
+    a, b = login(app, "A"), login(app, "B")
+    pids = a.get("/api/ranking").json()["unranked"]
+    assert a.get("/api/snapshots").json()["snapshots"] == []
+
+    save(a, [[pids[0]], [pids[1]], [pids[2]]])
+    save(a, [[pids[2]], [pids[0]], [pids[1]]])
+    a.put("/api/ranking/note", json={"pid": pids[0], "note": "great demo"})
+    a.put("/api/ranking/note", json={"pid": pids[0], "note": "great demo"})  # unchanged: no snapshot
+    a.put("/api/project/title", json={"pid": pids[1], "title": "Renamed Thing"})
+    save(a, [[pids[2]], [pids[0]], [pids[1]]] + [[p] for p in pids[3:]])
+    v = a.get("/api/ranking").json()["version"]
+    assert a.post("/api/ranking/submit", json={"version": v}).status_code == 200
+    admin.post(f"/admin/unlock/A")
+
+    snaps = a.get("/api/snapshots").json()["snapshots"]
+    events = [s["event"] for s in reversed(snaps)]
+    assert len(events) == 7
+    assert events[0].startswith("Ranked ") and events[1].startswith("Moved ")
+    assert events[2].startswith("Added note on") and events[3].startswith("Renamed ")
+    assert events[4:] == [f"Ranked {len(pids) - 3} projects", "Submitted", "Unlocked by the admin"]
+    assert all(s["created_at"] for s in snaps)
+    assert snaps[0]["ranked"] == snaps[0]["total"] == len(pids)
+
+    # Each snapshot keeps the ranking, notes and titles as they were at the time.
+    second = snaps[-2]["id"]
+    page = a.get(f"/snapshot/{second}")
+    assert page.status_code == 200
+    assert "read-only snapshot" in page.text and "great demo" not in page.text
+    assert f'href="/snapshot/{snaps[-1]["id"]}"' in page.text  # step to the older one
+    assert "Renamed Thing" not in page.text
+    later = a.get(f"/snapshot/{snaps[-4]['id']}").text
+    assert "great demo" in later and "Renamed Thing" in later
+
+    # Teams only see their own history; the admin sees both.
+    assert b.get("/api/snapshots").json()["snapshots"] == []
+    assert b.get(f"/snapshot/{second}").status_code == 404
+    assert b.get("/api/snapshots?team=A").status_code == 403
+    assert admin.get("/api/snapshots?team=A").json()["snapshots"] == snaps
+    assert admin.get(f"/snapshot/{second}").status_code == 200
+    assert "Renamed Thing" in admin.get("/history/A").text
+    assert a.get("/history/A").status_code == 200
+
+    # Resetting erases the history along with the rankings.
+    admin.post("/admin/reset", data={"confirm": "RESET"})
+    assert admin.get("/api/snapshots?team=A").json()["snapshots"] == []

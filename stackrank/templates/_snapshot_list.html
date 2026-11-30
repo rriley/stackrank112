@@ -1,0 +1,12 @@
+<ol class="snap-list panel">
+  {% for s in rows %}
+  <li>
+    <a href="/snapshot/{{ s.id }}" target="_blank" rel="noopener">
+      <time class="local" datetime="{{ s.created_at }}">{{ s.created_at }}</time>
+      <span class="ev">{{ s.event }}</span>
+      <span class="small muted">{{ s.ranked }}/{{ s.total }} ranked</span>
+      {% if s.status == "submitted" %}<span class="pill submitted">submitted</span>{% endif %}
+    </a>
+  </li>
+  {% endfor %}
+</ol>

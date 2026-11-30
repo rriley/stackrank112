@@ -362,6 +362,48 @@ def create_app(
             return JSONResponse({"conflict": True, **ranking_payload(role, projects)}, status_code=409)
         return JSONResponse(ranking_payload(role, projects))
 
+    # ------------------------------------------------------------ history
+
+    def snapshot_team(role: str, team: str | None) -> str:
+        """Teams see their own history; the admin picks a team."""
+        if role in TEAMS:
+            if team not in (None, role):
+                raise HTTPException(403, "Not permitted for this role")
+            return role
+        if team not in TEAMS:
+            raise HTTPException(404)
+        return team
+
+    def snapshot_rows(team: str) -> list[dict]:
+        return [{"id": s.id, "created_at": s.created_at, "event": s.event, "status": s.status,
+                 "ranked": s.ranked, "total": len(s.items)} for s in store.snapshots(team)]
+
+    @app.get("/api/snapshots")
+    def get_snapshots(team: str | None = None, role: str = Depends(api_role(*TEAMS, "admin"))) -> dict:
+        return {"snapshots": snapshot_rows(snapshot_team(role, team))}
+
+    @app.get("/history/{team}")
+    def history_page(request: Request, team: str, role: str = Depends(page_role(*TEAMS, "admin"))) -> Response:
+        if role in TEAMS and team != role:
+            raise LoginRequired()
+        team = snapshot_team(role, team)
+        return render(request, "history.html", team=team, team_label=ROLE_LABELS[team], rows=snapshot_rows(team))
+
+    @app.get("/snapshot/{sid}")
+    def snapshot_page(request: Request, sid: int, role: str = Depends(page_role(*TEAMS, "admin"))) -> Response:
+        found = store.snapshot(sid)
+        if found is None or (role in TEAMS and found[0].team != role):
+            raise HTTPException(404, "No such snapshot")
+        snap, prev, nxt = found
+        items = {it["id"]: it for it in snap.items}
+        ranks = M.competition_ranks(snap.tiers)
+        ranked = {p for t in snap.tiers for p in t}
+        tiers = [{"rank": ranks[t[0]], "projects": [items.get(p, {"id": p, "title": p}) for p in t]}
+                 for t in snap.tiers if t]
+        unranked = [it for it in snap.items if it["id"] not in ranked]
+        return render(request, "snapshot.html", snap=snap, team_label=ROLE_LABELS[snap.team], tiers=tiers,
+                      unranked=unranked, prev=prev, next=nxt)
+
     # ------------------------------------------------------------ merge
 
     @app.get("/merge")

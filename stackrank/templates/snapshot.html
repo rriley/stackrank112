@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}{{ team_label }} snapshot · Stack Rank{% endblock %}
+{% block content %}
+<h1>{{ team_label }} — snapshot from <time class="local" datetime="{{ snap.created_at }}">{{ snap.created_at }}</time></h1>
+<div class="flash info snap-banner">
+  This is a read-only snapshot, taken right after this change: <b>{{ snap.event }}</b>.
+  <span class="small">{{ snap.ranked }}/{{ snap.items|length }} ranked ·
+    <span class="pill {{ snap.status }}">{{ snap.status }}</span></span>
+</div>
+<div class="toolbar">
+  {% if prev %}<a class="btn" href="/snapshot/{{ prev }}">← Older</a>{% else %}<span class="btn disabled">← Older</span>{% endif %}
+  {% if next %}<a class="btn" href="/snapshot/{{ next }}">Newer →</a>{% else %}<span class="btn disabled">Newer →</span>{% endif %}
+  <a href="/history/{{ snap.team }}">All snapshots</a>
+  {% if role == snap.team %}<a href="/rank">Current ranking</a>{% endif %}
+</div>
+
+{% if unranked %}
+<div class="panel">
+  <b>Unranked ({{ unranked|length }})</b>
+  <div class="tier-items">
+    {% for p in unranked %}{% include "_snapshot_card.html" %}{% endfor %}
+  </div>
+</div>
+{% endif %}
+
+<div class="final-view readonly">
+  {% for row in tiers %}
+  <div class="tier">
+    <div class="tier-head"><span>{{ row.rank }}</span></div>
+    <div class="tier-items">
+      {% for p in row.projects %}{% include "_snapshot_card.html" %}{% endfor %}
+    </div>
+  </div>
+  {% else %}
+  <p class="muted">Nothing was ranked yet.</p>
+  {% endfor %}
+</div>
+{% endblock %}

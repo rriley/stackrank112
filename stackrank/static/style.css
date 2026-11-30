@@ -232,3 +232,18 @@ form.inline { display: inline; }
 .finalize.on { border-color: #b7dfc2; background: #f3faf5; }
 .final-view { display: flex; flex-direction: column; gap: 4px; }
 .final-view .break-label { flex: 0 1 auto; padding: 0 8px; font-weight: 600; color: var(--accent); }
+
+/* Snapshot history */
+.snap-list { list-style: none; padding: 4px; margin: 0; max-height: 360px; overflow-y: auto; }
+.snap-list li a {
+  display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; padding: 6px 8px; border-radius: 6px;
+  color: var(--ink); text-decoration: none;
+}
+.snap-list li a:hover { background: var(--accent-soft); }
+.snap-list time { color: var(--muted); font-size: 0.85rem; white-space: nowrap; min-width: 150px; }
+.snap-list .ev { flex: 1; min-width: 200px; }
+.snap-list .empty { color: var(--muted); padding: 6px 8px; }
+#history-wrap > summary { cursor: pointer; font-weight: 600; }
+#history-wrap .snap-list { border: none; padding: 0; margin-top: 8px; }
+.snap-note { font-size: 0.78rem; margin-top: 4px; white-space: pre-wrap; color: var(--ink); background: var(--bg); border-radius: 4px; padding: 3px 6px; }
+.snap-banner .pill { vertical-align: middle; }

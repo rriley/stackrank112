@@ -76,6 +76,7 @@ function apply(data) {
   board.readOnly = state.status === "submitted";
   board.setState(state.tiers, state.unranked);
   refreshChrome();
+  refreshHistory();
 }
 
 function queueSave() {
@@ -93,6 +94,7 @@ async function flush() {
   inflight = false;
   if (res.ok) {
     state.version = res.data.version;
+    refreshHistory();
     if (pending) return flush();
     refreshChrome();
   } else if (res.status === 409) {
@@ -121,6 +123,41 @@ async function poll() {
     apply(d);
   }
 }
+
+// Snapshot history ---------------------------------------------------------
+const historyWrap = document.getElementById("history-wrap");
+const historyList = document.getElementById("history-list");
+let historyStale = true;
+
+async function refreshHistory() {
+  historyStale = true;
+  if (!historyWrap.open) return;
+  const res = await api("GET", "/api/snapshots");
+  if (!res.ok) return;
+  historyStale = false;
+  const rows = res.data.snapshots;
+  historyList.replaceChildren(
+    ...(rows.length
+      ? rows.map((s) =>
+          el(
+            "li",
+            {},
+            el(
+              "a",
+              { href: `/snapshot/${s.id}`, target: "_blank", rel: "noopener" },
+              el("time", { datetime: s.created_at, title: s.created_at }, new Date(s.created_at).toLocaleString()),
+              el("span", { class: "ev" }, s.event),
+              el("span", { class: "small muted" }, `${s.ranked}/${s.total} ranked`),
+              s.status === "submitted" ? el("span", { class: "pill submitted" }, "submitted") : null
+            )
+          )
+        )
+      : [el("li", { class: "empty" }, "No snapshots yet. One is saved after each change.")])
+  );
+}
+historyWrap.addEventListener("toggle", () => {
+  if (historyWrap.open && historyStale) refreshHistory();
+});
 
 let notePid = null;
 function openNote(pid) {
@@ -156,6 +193,7 @@ dlg.querySelector(".save").addEventListener("click", async () => {
   }
   dlg.close();
   board.render();
+  refreshHistory();
 });
 dlg.querySelector(".title-input").addEventListener("keydown", (e) => {
   if (e.key === "Enter") dlg.querySelector(".save").click();

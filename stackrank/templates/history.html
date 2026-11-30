@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}{{ team_label }} history · Stack Rank{% endblock %}
+{% block content %}
+<h1>{{ team_label }} — history</h1>
+<p class="muted">Every change to this team's ranking is saved as a snapshot. Click a snapshot to open it in a new window.</p>
+{% if rows %}
+  {% include "_snapshot_list.html" %}
+{% else %}
+  <div class="flash info">No snapshots yet. One is saved after each change to the ranking.</div>
+{% endif %}
+{% endblock %}

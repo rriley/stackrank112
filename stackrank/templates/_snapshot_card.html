@@ -1,0 +1,6 @@
+<div class="card{% if p.anchor %} anchor{% endif %}">
+  <div class="t">{{ p.title }}</div>
+  <div class="m">{{ p.id }}{% if p.mentor %} · {{ p.mentor }}{% endif %}</div>
+  {% if p.anchor %}<div class="meta"><span class="pill anchor">shared</span></div>{% endif %}
+  {% if snap.notes[p.id] %}<div class="snap-note">📝 {{ snap.notes[p.id] }}</div>{% endif %}
+</div>

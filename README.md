@@ -25,6 +25,8 @@ Run it behind HTTPS (for example Caddy or nginx) if it's reachable outside a tru
 
 1. **Admin → Setup**: upload a CSV with the columns `title,student_andrew_id,mentor_name,assigned`, where `assigned` is `A`, `B` or `both`. Each student's Andrew ID identifies their project, so Andrew IDs must be unique. Projects marked `both` are the *anchors* that tie the two rankings together. `samples/projects.csv` is a 20-project example.
 2. **Teams → Our ranking**: each team drags projects into ranks. Dropping a project onto a row ties it with that row; dropping it in the gap between rows gives it a new rank. Changes save automatically, and teammates see them within 10 seconds. Teams can add notes, which only the admin sees, and can edit project titles (✎ on a card). Titles are shared, so a renamed project shows the new title to the other team, in the merge and in the export. A team can submit once every project is ranked, and submitting locks its ranking. The admin can unlock it.
+
+   **History**: every change (a move, a note, a rename, submitting, the admin unlocking) is saved as a timestamped snapshot with a short description, such as *Moved “Bus Tracker” to #3 (tied)*. Open *History* on the ranking page and click a snapshot to open a read-only copy in a new window, with *Older*/*Newer* buttons to step through. A snapshot keeps the titles and notes as they were at that time. Teams see only their own history. The admin sees both teams' history from *Setup → History*. Uploading a new project list or resetting erases the history.
 3. **Admin → Merge**, available once both teams have submitted:
    1. **Compare**: the two lists side by side, with a line linking each anchor's position in A to its position in B.
    2. **Resolve conflicts**: for each pair of anchors the teams order in opposite ways, you pick the winner or call a tie, largest disagreement first. Pairs your earlier decisions already settle are skipped. A choice that would contradict earlier decisions is rejected. When one team tied a pair and the other didn't, the strict order is used, and you can override it.
@@ -41,5 +43,6 @@ uv run pytest
 ```
 
 - `stackrank/merge.py`: all of the merge logic, as pure functions. Tested in `tests/test_merge.py`.
+- `stackrank/history.py`: describes the change behind each snapshot. Tested in `tests/test_history.py`.
 - `stackrank/main.py`: the FastAPI routes. `tests/test_api.py` runs the whole flow end to end.
 - `stackrank/static/tierboard.js`: the shared drag-and-drop tier board. It uses SortableJS 1.15.2, kept in `static/vendor/`, so no CDN is needed.
