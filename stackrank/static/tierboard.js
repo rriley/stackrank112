@@ -190,7 +190,7 @@ export class TierBoard {
           emptyInsertThreshold: 12,
           filter: "button, a, .locked",
           preventOnFilter: false,
-          onStart: (evt) => this._start(evt.item && evt.item.dataset.pid),
+          onStart: (evt) => this._start(evt.item && evt.item.dataset.pid, "card"),
           onEnd: () => this._end(),
         })
       );
@@ -204,20 +204,22 @@ export class TierBoard {
         animation: 120,
         forceFallback: true,
         fallbackTolerance: 3,
-        onStart: () => this._start(),
+        onStart: () => this._start(null, "row"),
         onEnd: () => this._end(),
       })
     );
   }
 
-  _start(pid) {
+  _start(pid, kind) {
     this.dragging = true;
     if (pid) this.onDragStart(pid);
-    this.root.classList.add("dragging");
+    // Only card drags open up the gaps as "new rank" drop targets; when a whole
+    // row (a rank or a divider line) is moved, the gaps have no role.
+    this.root.classList.add(kind === "card" ? "dragging" : "dragging-row");
   }
 
   _end() {
-    this.root.classList.remove("dragging");
+    this.root.classList.remove("dragging", "dragging-row");
     const read = (el) => [...el.querySelectorAll(".card")].map((c) => c.dataset.pid);
     const tiers = [];
     const byId = new Map(this.breaks.map((b) => [b.id, b]));

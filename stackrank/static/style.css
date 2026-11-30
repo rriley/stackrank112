@@ -222,5 +222,5 @@ form.inline { display: inline; }
 }
 .gap:hover .gap-add, .gap-add:focus { opacity: 1; }
 .gap-add:hover { transform: translate(-50%, -50%) scale(1.25); border-color: var(--accent); }
-.board.dragging .gap-add { display: none; }
+.board.dragging .gap-add, .board.dragging-row .gap-add { display: none; }
 .readonly .break-label { cursor: default; }
