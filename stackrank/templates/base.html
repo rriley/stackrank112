@@ -4,23 +4,23 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Stack Rank{% endblock %}</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="{{ base }}/static/style.css">
 </head>
-<body>
+<body data-base="{{ base }}">
 <header class="top">
   <span class="brand">Stack Rank</span>
   <nav>
     {% if role == "admin" %}
-      <a href="/admin">Setup</a>
-      <a href="/merge/compare">Merge</a>
+      <a href="{{ base }}/admin">Setup</a>
+      <a href="{{ base }}/merge/compare">Merge</a>
     {% elif role in ("A", "B") %}
-      <a href="/rank">Our ranking</a>
-      {% if final_released %}<a href="/final">Final list</a>{% endif %}
+      <a href="{{ base }}/rank">Our ranking</a>
+      {% if final_released %}<a href="{{ base }}/final">Final list</a>{% endif %}
     {% endif %}
   </nav>
   {% if role %}
     <span class="who">Signed in as <b>{{ role_label }}</b></span>
-    <form method="post" action="/logout" class="inline"><button class="link">Sign out</button></form>
+    <form method="post" action="{{ base }}/logout" class="inline"><button class="link">Sign out</button></form>
   {% endif %}
 </header>
 <main>

@@ -18,6 +18,7 @@ The app reads `.env` from the directory it's started in. Real environment variab
 | `STACKRANK_SECRET_KEY` | Signs the session cookies. If it isn't set, everyone is logged out whenever the server restarts. |
 | `STACKRANK_DB` | Path to the SQLite file (default `./stackrank.db`). |
 | `STACKRANK_HTTPS_ONLY=1` | Sends the cookie over HTTPS only. Set it when running behind a TLS proxy. |
+| `STACKRANK_ROOT_PATH` | URL prefix when the app is served from a subdirectory, such as `/stackrank`. Leave it empty when it's served at the root. |
 
 ### Docker Compose
 
@@ -30,6 +31,29 @@ docker compose up -d --build
 The database is stored on the host in `./docker-data/stackrank.db` (mounted at `/data` in the container); `STACKRANK_DB` in `.env` is ignored here. The app runs as `PUID`/`PGID` (default 1000:1000) and owns `./docker-data`; set them in `compose.yaml` to your own `id -u`/`id -g` if they differ. The sample publishes port 8000 on `127.0.0.1` only, so put a reverse proxy in front or change the port mapping. Generated passcodes show up in `docker compose logs`. `compose.yaml` and `docker-data/` are git-ignored.
 
 Run it behind HTTPS (for example Caddy or nginx) if it's reachable outside a trusted network.
+
+### Serving from a subdirectory
+
+To serve the app at a path such as `https://example.com/stackrank/`, set `STACKRANK_ROOT_PATH=/stackrank` in `.env`. Its links, redirects and the session cookie then use that prefix. The proxy may strip the prefix or pass it through; the app accepts both. For example:
+
+```nginx
+location = /stackrank { return 301 /stackrank/; }
+location /stackrank/ {
+    proxy_pass http://127.0.0.1:8000/;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+```caddy
+example.com {
+    redir /stackrank /stackrank/
+    handle_path /stackrank/* {
+        reverse_proxy 127.0.0.1:8000
+    }
+}
+```
 
 ## Workflow
 

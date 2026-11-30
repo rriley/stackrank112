@@ -1,4 +1,4 @@
-import { TierBoard, api, el, toast } from "./tierboard.js";
+import { TierBoard, api, el, toast, url } from "./tierboard.js";
 
 const DATA = JSON.parse(document.getElementById("data").textContent);
 const items = DATA.items;
@@ -245,12 +245,12 @@ function refreshChrome() {
   continueBtn.classList.toggle("disabled", n > 0);
   continueBtn.setAttribute("aria-disabled", n > 0 ? "true" : "false");
   continueBtn.title = n > 0 ? "Place every project first" : "";
-  const step = document.querySelector('.steps a[href="/merge/place"]');
+  const step = document.querySelector(`.steps a[href="${url("/merge/place")}"]`);
   if (step) {
     step.classList.toggle("done", n === 0);
     step.querySelector(".st").textContent = n === 0 ? "✓ all placed" : "projects to place";
   }
-  const fin = document.querySelector('.steps a[href="/merge/final"]');
+  const fin = document.querySelector(`.steps a[href="${url("/merge/final")}"]`);
   if (fin && !fin.classList.contains("done")) {
     fin.classList.toggle("blocked", n > 0);
     fin.querySelector(".st").textContent = n === 0 ? "ready to generate" : "after step 3";
@@ -290,7 +290,7 @@ async function flush() {
     apply(res.data);
     toast("The board was changed elsewhere (another tab?). Showing the latest version.", 6000);
   } else if (res.status === 401) {
-    location.href = "/login";
+    location.href = url("/login");
   } else {
     statusEl.textContent = "Save failed";
     toast((res.data && res.data.detail) || "Save failed");

@@ -25,6 +25,8 @@ services:
     ports:
       # Bound to localhost only. Put an HTTPS reverse proxy (Caddy, nginx) in front,
       # set STACKRANK_HTTPS_ONLY=1 in .env, or change to "8000:8000" on a trusted network.
+      # To serve it from a subdirectory (https://host/stackrank/), also set
+      # STACKRANK_ROOT_PATH=/stackrank in .env; see "Serving from a subdirectory" in README.md.
       - "127.0.0.1:8000:8000"
     volumes:
       # The SQLite database is stored on the host in ./docker-data.

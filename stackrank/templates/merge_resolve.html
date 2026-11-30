@@ -34,7 +34,7 @@
     </div>
     <div class="choices">
       {% for rel, label in [(">", titles[c.x] ~ " ranks higher"), ("=", "Tie"), ("<", titles[c.y] ~ " ranks higher")] %}
-      <form method="post" action="/merge/decision" class="inline">
+      <form method="post" action="{{ base }}/merge/decision" class="inline">
         <input type="hidden" name="x" value="{{ c.x }}"><input type="hidden" name="y" value="{{ c.y }}">
         <input type="hidden" name="rel" value="{{ rel }}">
         <button class="{{ 'primary' if rel != '=' }}">{{ label }}</button>
@@ -50,7 +50,7 @@
 {% elif not cons.cycle %}
   <div class="flash ok">
     {% if strict %}All conflicts between shared projects are resolved.{% else %}The teams don't contradict each other on any shared projects.{% endif %}
-    <a class="btn primary" href="/merge/place">Continue to placement →</a>
+    <a class="btn primary" href="{{ base }}/merge/place">Continue to placement →</a>
   </div>
   <div class="panel">
     <b>Agreed order of shared projects</b>
@@ -72,7 +72,7 @@
       <td class="small">{{ relphrase(titles, c.x, c.a, c.y) }}</td>
       <td class="small">{{ relphrase(titles, c.x, c.b, c.y) }}</td>
       <td class="small">{{ relphrase(titles, c.x, r, c.y) }}</td>
-      <td><form method="post" action="/merge/decision" class="inline">
+      <td><form method="post" action="{{ base }}/merge/decision" class="inline">
         <input type="hidden" name="x" value="{{ c.x }}"><input type="hidden" name="y" value="{{ c.y }}">
         <input type="hidden" name="rel" value="clear"><button class="link">undo</button></form></td>
     </tr>
@@ -104,7 +104,7 @@
       <td class="small">{{ relphrase(titles, c.x, c.b, c.y) }}</td>
       <td class="small">{{ relphrase(titles, c.x, used, c.y) }}{% if c.key in ms.decisions %} <span class="pill draft">overridden</span>{% endif %}</td>
       <td>
-        <form method="post" action="/merge/decision" class="inline">
+        <form method="post" action="{{ base }}/merge/decision" class="inline">
           <input type="hidden" name="x" value="{{ c.x }}"><input type="hidden" name="y" value="{{ c.y }}">
           <select name="rel" onchange="this.form.submit()">
             <option value="" selected disabled>change…</option>

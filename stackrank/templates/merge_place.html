@@ -6,7 +6,7 @@
 {{ steps_nav(step, steps) }}
 
 {% if not result.consensus.complete %}
-  <div class="flash warn">Resolve the conflicts between shared projects first. <a href="/merge/resolve">Go to step 2 →</a></div>
+  <div class="flash warn">Resolve the conflicts between shared projects first. <a href="{{ base }}/merge/resolve">Go to step 2 →</a></div>
 {% else %}
   {% if result.layout_reset %}
   <div class="flash warn">The teams' rankings or the order of shared projects changed since you last arranged this board, so it was reset to the automatic starting layout.</div>
@@ -20,9 +20,9 @@
   </div>
 
   <div class="toolbar">
-    <a class="btn primary" id="continue-btn" href="/merge/final">Continue to final list →</a>
+    <a class="btn primary" id="continue-btn" href="{{ base }}/merge/final">Continue to final list →</a>
     <button id="undo-btn" disabled>Undo</button>
-    <form method="post" action="/merge/placement/reset" class="inline"
+    <form method="post" action="{{ base }}/merge/placement/reset" class="inline"
           onsubmit="return confirm('Throw away your arrangement and go back to the automatic starting layout?')">
       <button>Reset to automatic layout</button>
     </form>
@@ -58,7 +58,7 @@
 {% endblock %}
 {% block scripts %}
 {% if data %}
-<script src="/static/vendor/Sortable.min.js"></script>
-<script type="module" src="/static/place.js"></script>
+<script src="{{ base }}/static/vendor/Sortable.min.js"></script>
+<script type="module" src="{{ base }}/static/place.js"></script>
 {% endif %}
 {% endblock %}

@@ -8,10 +8,10 @@
     <span class="pill {{ snap.status }}">{{ snap.status }}</span></span>
 </div>
 <div class="toolbar">
-  {% if prev %}<a class="btn" href="/snapshot/{{ prev }}">← Older</a>{% else %}<span class="btn disabled">← Older</span>{% endif %}
-  {% if next %}<a class="btn" href="/snapshot/{{ next }}">Newer →</a>{% else %}<span class="btn disabled">Newer →</span>{% endif %}
-  <a href="/history/{{ snap.team }}">All snapshots</a>
-  {% if role == snap.team %}<a href="/rank">Current ranking</a>{% endif %}
+  {% if prev %}<a class="btn" href="{{ base }}/snapshot/{{ prev }}">← Older</a>{% else %}<span class="btn disabled">← Older</span>{% endif %}
+  {% if next %}<a class="btn" href="{{ base }}/snapshot/{{ next }}">Newer →</a>{% else %}<span class="btn disabled">Newer →</span>{% endif %}
+  <a href="{{ base }}/history/{{ snap.team }}">All snapshots</a>
+  {% if role == snap.team %}<a href="{{ base }}/rank">Current ranking</a>{% endif %}
 </div>
 
 {% if unranked %}

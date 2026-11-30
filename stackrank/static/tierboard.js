@@ -297,8 +297,16 @@ export function toast(msg, ms = 3500) {
   toast._h = setTimeout(() => t.classList.remove("show"), ms);
 }
 
-export async function api(method, url, body) {
-  const res = await fetch(url, {
+// URL prefix when the app is served from a subdirectory (set on <body> by base.html).
+const BASE = document.body.dataset.base || "";
+
+/** Turn an app path such as "/login" into a URL that includes the root path. */
+export function url(path) {
+  return BASE + path;
+}
+
+export async function api(method, path, body) {
+  const res = await fetch(url(path), {
     method,
     headers: body ? { "Content-Type": "application/json" } : {},
     body: body ? JSON.stringify(body) : undefined,

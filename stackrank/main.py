@@ -72,11 +72,34 @@ class LayoutIn(BaseModel):
     version: int
 
 
+def normalize_root_path(value: str) -> str:
+    """'stackrank/' or '/stackrank' -> '/stackrank'; '' or '/' -> ''."""
+    value = value.strip().strip("/")
+    return f"/{value}" if value else ""
+
+
+class StripRootPath:
+    """Accept requests whether or not the reverse proxy stripped the root path."""
+
+    def __init__(self, app: Any, prefix: str) -> None:
+        self.app, self.prefix = app, prefix
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope["type"] in ("http", "websocket"):
+            path = scope["path"]
+            if path == self.prefix or path.startswith(self.prefix + "/"):
+                scope = {**scope, "path": path[len(self.prefix):] or "/"}
+        await self.app(scope, receive, send)
+
+
 def create_app(
     db_path: str | None = None,
     passcodes: dict[str, str] | None = None,
     secret_key: str | None = None,
+    root_path: str | None = None,
 ) -> FastAPI:
+    # URL prefix when served from a subdirectory behind a reverse proxy (e.g. "/stackrank").
+    base = normalize_root_path(root_path if root_path is not None else os.environ.get("STACKRANK_ROOT_PATH", ""))
     app = FastAPI(title="Stack Rank Merge", docs_url=None, redoc_url=None, openapi_url=None)
     store = Store(db_path or os.environ.get("STACKRANK_DB", "stackrank.db"))
     codes = passcodes or load_passcodes()
@@ -84,12 +107,17 @@ def create_app(
     app.add_middleware(
         SessionMiddleware,
         secret_key=secret,
+        session_cookie="stackrank_session",
+        path=base or "/",
         same_site="strict",
         https_only=os.environ.get("STACKRANK_HTTPS_ONLY", "") == "1",
         max_age=60 * 60 * 24 * 14,
     )
+    if base:
+        app.add_middleware(StripRootPath, prefix=base)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
+    templates.env.globals["base"] = base
     templates.env.filters["extract"] = lambda key, mapping: mapping.get(key, key)
     app.state.store = store
 
@@ -108,8 +136,9 @@ def create_app(
              "final_released": store.merge_state().released, **ctx},
         )
 
-    def redirect(url: str) -> RedirectResponse:
-        return RedirectResponse(url, status_code=303)
+    def redirect(path: str) -> RedirectResponse:
+        """Redirect to an app path such as "/admin" (the root path is added here)."""
+        return RedirectResponse(base + path, status_code=303)
 
     def project_map() -> dict[str, Project]:
         return {p.id: p for p in store.projects()}

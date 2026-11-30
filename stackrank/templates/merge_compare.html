@@ -9,8 +9,8 @@
   <p style="margin-top:0">
     <b>{{ result.anchors|length }}</b> projects were ranked by both teams.
     The teams order <b>{{ n_conf }}</b> pair{{ "s" if n_conf != 1 }} of them in opposite ways{% if n_tie %}, and <b>{{ n_tie }}</b> pair{{ "s" if n_tie != 1 }} are tied by one team but not the other{% endif %}.
-    {% if result.consensus.unresolved %}<a class="btn primary" href="/merge/resolve">Resolve conflicts →</a>
-    {% else %}<a class="btn primary" href="/merge/place">Continue →</a>{% endif %}
+    {% if result.consensus.unresolved %}<a class="btn primary" href="{{ base }}/merge/resolve">Resolve conflicts →</a>
+    {% else %}<a class="btn primary" href="{{ base }}/merge/place">Continue →</a>{% endif %}
   </p>
   <p class="small muted" style="margin-bottom:0">Lines connect each shared project's position in Team A's list to its position in Team B's list. Steeper and redder lines mean bigger disagreement. Grey projects were ranked by only one team.</p>
 </div>

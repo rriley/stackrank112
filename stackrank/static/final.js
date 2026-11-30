@@ -1,4 +1,4 @@
-import { TierBoard, api, el, toast } from "./tierboard.js";
+import { TierBoard, api, el, toast, url } from "./tierboard.js";
 
 const DATA = JSON.parse(document.getElementById("data").textContent);
 const items = DATA.items;
@@ -130,7 +130,7 @@ async function flush() {
     load(res.data);
     toast("The final list was changed elsewhere (another tab?). Showing the latest version.", 6000);
   } else if (res.status === 401) {
-    location.href = "/login";
+    location.href = url("/login");
   } else {
     statusEl.textContent = "Save failed";
     toast((res.data && res.data.detail) || "Save failed");

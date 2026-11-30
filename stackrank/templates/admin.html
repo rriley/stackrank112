@@ -14,9 +14,9 @@
       <td>{{ t.ranked }} / {{ t.total }}</td>
       <td class="muted small">{{ t.updated_at or "—" }}</td>
       <td>
-        <a href="/history/{{ t.team }}">History</a>
+        <a href="{{ base }}/history/{{ t.team }}">History</a>
         {% if t.status == "submitted" %}
-        <form method="post" action="/admin/unlock/{{ t.team }}" class="inline"
+        <form method="post" action="{{ base }}/admin/unlock/{{ t.team }}" class="inline"
               onsubmit="return confirm('Let {{ t.label }} edit their ranking again? The merge will need re-checking after they resubmit.')">
           <button>Unlock</button>
         </form>
@@ -27,7 +27,7 @@
   </table>
   <p>
     {% if ready %}
-      <a class="btn primary" href="/merge/compare">Start / continue merge →</a>
+      <a class="btn primary" href="{{ base }}/merge/compare">Start / continue merge →</a>
     {% else %}
       <span class="muted">The merge unlocks once both teams have submitted.</span>
     {% endif %}
@@ -45,10 +45,10 @@
     <div class="flash warn">With fewer than 2 anchor projects, the merge has little to go on. Single-team projects are interleaved by asking you pairwise questions.</div>
   {% endif %}
 
-  <form method="post" action="/admin/projects" enctype="multipart/form-data" class="panel" style="background:var(--bg)">
+  <form method="post" action="{{ base }}/admin/projects" enctype="multipart/form-data" class="panel" style="background:var(--bg)">
     <b>Upload projects CSV</b>
     <p class="small muted">Columns: <code>title,student_andrew_id,mentor_name,assigned</code>. Each Andrew ID must be unique. <code>assigned</code> is <code>A</code>, <code>B</code> or <code>both</code>.
-      <a href="/admin/sample.csv">Download template</a>.</p>
+      <a href="{{ base }}/admin/sample.csv">Download template</a>.</p>
     <input type="file" name="file" accept=".csv,text/csv" required>
     {% if started %}
       <p class="small" style="color:var(--err)">Rankings already exist. Uploading a new list erases all rankings and merge work. Type <b>RESET</b> to confirm:
@@ -82,7 +82,7 @@
 
 <div class="panel">
   <h2 style="margin-top:0">Danger zone</h2>
-  <form method="post" action="/admin/reset" onsubmit="return confirm('Erase all projects, rankings and merge work?')">
+  <form method="post" action="{{ base }}/admin/reset" onsubmit="return confirm('Erase all projects, rankings and merge work?')">
     Type <b>RESET</b> to erase everything: <input type="text" name="confirm" size="8">
     <button class="danger">Reset everything</button>
   </form>

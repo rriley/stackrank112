@@ -394,3 +394,27 @@ def test_snapshots_after_every_change(app):
     # Resetting erases the history along with the rankings.
     admin.post("/admin/reset", data={"confirm": "RESET"})
     assert admin.get("/api/snapshots?team=A").json()["snapshots"] == []
+
+
+@pytest.mark.parametrize("raw", ["/stackrank", "stackrank/", "/stackrank/"])
+def test_root_path_prefixes_links_redirects_and_cookie(tmp_path, raw):
+    app = create_app(db_path=str(tmp_path / "t.db"), passcodes=CODES, secret_key="x" * 32, root_path=raw)
+    c = TestClient(app)
+    # The proxy strips the prefix, so the app sees bare paths but builds prefixed URLs.
+    assert c.get("/admin", follow_redirects=False).headers["location"] == "/stackrank/login"
+    page = c.get("/login").text
+    assert 'href="/stackrank/static/style.css"' in page
+    assert 'action="/stackrank/login"' in page
+    assert 'data-base="/stackrank"' in page
+    assert c.get("/static/style.css").status_code == 200
+    r = c.post("/login", data={"passcode": CODES["admin"]}, follow_redirects=False)
+    assert r.headers["location"] == "/stackrank/"
+    cookie = r.headers["set-cookie"]
+    assert cookie.startswith("stackrank_session=") and "path=/stackrank;" in cookie
+    # A proxy that forwards the prefix unchanged also works.
+    assert c.get("/stackrank/static/style.css").status_code == 200
+
+
+def test_no_root_path_by_default(app):
+    page = TestClient(app).get("/login").text
+    assert 'href="/static/style.css"' in page and 'data-base=""' in page

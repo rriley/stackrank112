@@ -1,4 +1,4 @@
-import { TierBoard, api, el, toast } from "./tierboard.js";
+import { TierBoard, api, el, toast, url } from "./tierboard.js";
 
 const DATA = JSON.parse(document.getElementById("data").textContent);
 const items = DATA.items;
@@ -102,7 +102,7 @@ async function flush() {
     apply(res.data);
     toast("A teammate changed the ranking at the same time — showing their latest version. Please redo your last move.", 6000);
   } else if (res.status === 401) {
-    location.href = "/login";
+    location.href = url("/login");
   } else {
     statusEl.textContent = "Save failed";
     toast((res.data && res.data.detail) || "Save failed");
@@ -144,7 +144,7 @@ async function refreshHistory() {
             {},
             el(
               "a",
-              { href: `/snapshot/${s.id}`, target: "_blank", rel: "noopener" },
+              { href: url(`/snapshot/${s.id}`), target: "_blank", rel: "noopener" },
               el("time", { datetime: s.created_at, title: s.created_at }, new Date(s.created_at).toLocaleString()),
               el("span", { class: "ev" }, s.event),
               el("span", { class: "small muted" }, `${s.ranked}/${s.total} ranked`),

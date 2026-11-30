@@ -9,15 +9,15 @@
   {% if result.proposal %}
   <div class="panel">
     <p style="margin-top:0">The merged ranking is ready. Generate the final list, then fine-tune it by dragging.</p>
-    <form method="post" action="/merge/final/generate"><button class="primary">Generate final list</button></form>
+    <form method="post" action="{{ base }}/merge/final/generate"><button class="primary">Generate final list</button></form>
     <h2>Preview</h2>
     <ol>{% for tier in result.proposal %}<li>{{ tier|map("extract", titles)|join(" = ") }}</li>{% endfor %}</ol>
   </div>
   {% else %}
-  <div class="flash warn">Finish the earlier steps first. <a href="/merge/{{ result.stage }}">Continue →</a></div>
+  <div class="flash warn">Finish the earlier steps first. <a href="{{ base }}/merge/{{ result.stage }}">Continue →</a></div>
   {% endif %}
 {% else %}
-  <form method="post" action="/merge/final/release" class="panel finalize {{ 'on' if ms.released }}">
+  <form method="post" action="{{ base }}/merge/final/release" class="panel finalize {{ 'on' if ms.released }}">
     <label>
       <input type="checkbox" name="released" value="1" {{ 'checked' if ms.released }}
              onchange="if (this.checked ? confirm('Finalize the list and release it to Team A and Team B? It stays locked until you uncheck this.') : confirm('Take the final list back from the teams so you can edit it?')) { this.form.submit(); } else { this.checked = !this.checked; }">
@@ -41,24 +41,24 @@
     {% if ms.released %}
       The teams are still seeing the list as it was finalized. Uncheck <b>Finalize</b> to regenerate or edit it.
     {% elif result.proposal %}
-      <form method="post" action="/merge/final/generate" class="inline"
+      <form method="post" action="{{ base }}/merge/final/generate" class="inline"
             onsubmit="return confirm('Regenerate the final list from the merge? Your manual edits to the final list will be lost.')">
         <button>Regenerate from merge</button>
       </form>
     {% else %}
-      Finish the merge steps (<a href="/merge/{{ result.stage }}">continue</a>) to regenerate it.
+      Finish the merge steps (<a href="{{ base }}/merge/{{ result.stage }}">continue</a>) to regenerate it.
     {% endif %}
   </div>
   {% endif %}
 
   <div class="toolbar">
-    <a class="btn primary" href="/export/final.csv">Export CSV</a>
-    <a class="btn" href="/export/snapshot.json">Download full snapshot (JSON)</a>
+    <a class="btn primary" href="{{ base }}/export/final.csv">Export CSV</a>
+    <a class="btn" href="{{ base }}/export/snapshot.json">Download full snapshot (JSON)</a>
     {% if not ms.released %}
     <button id="undo-btn" disabled>Undo</button>
     {% endif %}
     {% if not stale and result.proposal and not ms.released %}
-    <form method="post" action="/merge/final/generate" class="inline"
+    <form method="post" action="{{ base }}/merge/final/generate" class="inline"
           onsubmit="return confirm('Throw away manual edits and regenerate from the merge? Your lines and comments are kept.')"><button>Reset to merged</button></form>
     {% endif %}
     <span class="status" id="save-status"></span>
@@ -89,7 +89,7 @@
 {% endblock %}
 {% block scripts %}
 {% if ms.final_tiers is not none %}
-<script src="/static/vendor/Sortable.min.js"></script>
-<script type="module" src="/static/final.js"></script>
+<script src="{{ base }}/static/vendor/Sortable.min.js"></script>
+<script type="module" src="{{ base }}/static/final.js"></script>
 {% endif %}
 {% endblock %}
