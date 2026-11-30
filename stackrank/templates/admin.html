@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block title %}Setup · Stack Rank{% endblock %}
+{% block content %}
+<h1>Setup</h1>
+
+<div class="panel">
+  <h2 style="margin-top:0">Team progress</h2>
+  <table>
+    <tr><th>Team</th><th>Status</th><th>Ranked</th><th>Last change</th><th></th></tr>
+    {% for t in teams %}
+    <tr>
+      <td><span class="pill {{ t.team|lower }}">{{ t.label }}</span></td>
+      <td><span class="pill {{ t.status }}">{{ t.status }}</span></td>
+      <td>{{ t.ranked }} / {{ t.total }}</td>
+      <td class="muted small">{{ t.updated_at or "—" }}</td>
+      <td>
+        {% if t.status == "submitted" %}
+        <form method="post" action="/admin/unlock/{{ t.team }}" class="inline"
+              onsubmit="return confirm('Let {{ t.label }} edit their ranking again? The merge will need re-checking after they resubmit.')">
+          <button>Unlock</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  <p>
+    {% if ready %}
+      <a class="btn primary" href="/merge/compare">Start / continue merge →</a>
+    {% else %}
+      <span class="muted">The merge unlocks once both teams have submitted.</span>
+    {% endif %}
+  </p>
+</div>
+
+<div class="panel">
+  <h2 style="margin-top:0">Projects</h2>
+  <p>
+    <span class="pill a">Team A only: {{ counts.A }}</span>
+    <span class="pill b">Team B only: {{ counts.B }}</span>
+    <span class="pill both">Both (anchors): {{ counts.both }}</span>
+  </p>
+  {% if projects and counts.both < 2 %}
+    <div class="flash warn">With fewer than 2 anchor projects, the merge has little to go on. Single-team projects are interleaved by asking you pairwise questions.</div>
+  {% endif %}
+
+  <form method="post" action="/admin/projects" enctype="multipart/form-data" class="panel" style="background:var(--bg)">
+    <b>Upload projects CSV</b>
+    <p class="small muted">Columns: <code>title,student_andrew_id,mentor_name,assigned</code>. Each Andrew ID must be unique. <code>assigned</code> is <code>A</code>, <code>B</code> or <code>both</code>.
+      <a href="/admin/sample.csv">Download template</a>.</p>
+    <input type="file" name="file" accept=".csv,text/csv" required>
+    {% if started %}
+      <p class="small" style="color:var(--err)">Rankings already exist. Uploading a new list erases all rankings and merge work. Type <b>RESET</b> to confirm:
+        <input type="text" name="confirm" size="8"></p>
+    {% endif %}
+    <button class="primary" type="submit">Upload</button>
+  </form>
+
+  {% if projects %}
+  <details>
+    <summary>{{ projects|length }} projects</summary>
+    <table>
+      <tr><th>Title</th><th>Andrew ID</th><th>Mentor</th><th>Ranked by</th></tr>
+      {% for p in projects %}
+      <tr>
+        <td>{{ p.title }}</td>
+        <td><code>{{ p.andrew_id }}</code></td>
+        <td class="small">{{ p.mentor }}</td>
+        <td><span class="pill {{ p.assigned|lower }}">{{ {"A": "Team A", "B": "Team B", "both": "Both"}[p.assigned] }}</span></td>
+      </tr>
+      {% endfor %}
+    </table>
+  </details>
+  {% endif %}
+</div>
+
+<div class="panel">
+  <h2 style="margin-top:0">Passcodes</h2>
+  <p class="small muted">Passcodes are set with the environment variables <code>STACKRANK_PASSCODE_A</code>, <code>STACKRANK_PASSCODE_B</code> and <code>STACKRANK_PASSCODE_ADMIN</code>. If any were missing at startup, a random one was generated and printed to the server console.</p>
+</div>
+
+<div class="panel">
+  <h2 style="margin-top:0">Danger zone</h2>
+  <form method="post" action="/admin/reset" onsubmit="return confirm('Erase all projects, rankings and merge work?')">
+    Type <b>RESET</b> to erase everything: <input type="text" name="confirm" size="8">
+    <button class="danger">Reset everything</button>
+  </form>
+</div>
+{% endblock %}

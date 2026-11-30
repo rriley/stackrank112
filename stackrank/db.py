@@ -1,0 +1,271 @@
+"""SQLite persistence (stdlib sqlite3, no ORM)."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Iterator
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,           -- student Andrew ID
+    title TEXT NOT NULL,
+    mentor TEXT NOT NULL DEFAULT '',
+    assigned TEXT NOT NULL CHECK (assigned IN ('A', 'B', 'both')),
+    ord INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rankings (
+    team TEXT PRIMARY KEY CHECK (team IN ('A', 'B')),
+    tiers_json TEXT NOT NULL DEFAULT '[]',
+    notes_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'submitted')),
+    version INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS merge_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    decisions_json TEXT NOT NULL DEFAULT '{}',
+    placements_json TEXT NOT NULL DEFAULT '{}',
+    answers_json TEXT NOT NULL DEFAULT '{}',
+    final_tiers_json TEXT,
+    final_source_hash TEXT,
+    final_version INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO rankings (team) VALUES ('A'), ('B');
+INSERT OR IGNORE INTO merge_state (id) VALUES (1);
+"""
+
+
+@dataclass
+class Project:
+    id: str  # student Andrew ID (unique)
+    title: str
+    mentor: str
+    assigned: str  # 'A' | 'B' | 'both'
+
+    @property
+    def andrew_id(self) -> str:
+        return self.id
+
+    def ranked_by(self, team: str) -> bool:
+        return self.assigned in (team, "both")
+
+
+@dataclass
+class Ranking:
+    team: str
+    tiers: list[list[str]]
+    notes: dict[str, str]
+    status: str
+    version: int
+    updated_at: str | None
+
+
+@dataclass
+class MergeState:
+    decisions: dict[str, str]
+    placements: dict[str, int]
+    answers: dict[str, str]
+    final_tiers: list[list[str]] | None
+    final_source_hash: str | None
+    final_version: int
+
+
+class VersionConflict(Exception):
+    pass
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class Store:
+    def __init__(self, path: str):
+        self.path = path
+        conn = sqlite3.connect(self.path, timeout=10)
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.executescript(SCHEMA)
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(projects)")}
+            if "mentor" not in cols:  # database created by an older version
+                conn.execute("ALTER TABLE projects ADD COLUMN mentor TEXT NOT NULL DEFAULT ''")
+            conn.commit()
+        finally:
+            conn.close()
+
+    @contextmanager
+    def tx(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            yield conn
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------ projects
+    def projects(self) -> list[Project]:
+        with self.tx() as c:
+            rows = c.execute("SELECT id, title, mentor, assigned FROM projects ORDER BY ord").fetchall()
+        return [Project(**dict(r)) for r in rows]
+
+    def replace_projects(self, projects: list[Project]) -> None:
+        with self.tx() as c:
+            c.execute("DELETE FROM projects")
+            c.executemany(
+                "INSERT INTO projects (id, title, mentor, assigned, ord) VALUES (?, ?, ?, ?, ?)",
+                [(p.id, p.title, p.mentor, p.assigned, i) for i, p in enumerate(projects)],
+            )
+            self._reset_rankings(c)
+
+    def reset_all(self) -> None:
+        with self.tx() as c:
+            c.execute("DELETE FROM projects")
+            self._reset_rankings(c)
+
+    @staticmethod
+    def _reset_rankings(c: sqlite3.Connection) -> None:
+        c.execute(
+            "UPDATE rankings SET tiers_json='[]', notes_json='{}', status='draft', "
+            "version=version+1, updated_at=NULL"
+        )
+        c.execute(
+            "UPDATE merge_state SET decisions_json='{}', placements_json='{}', answers_json='{}', "
+            "final_tiers_json=NULL, final_source_hash=NULL, final_version=final_version+1"
+        )
+
+    # ------------------------------------------------------------ rankings
+    def ranking(self, team: str) -> Ranking:
+        with self.tx() as c:
+            r = c.execute("SELECT * FROM rankings WHERE team=?", (team,)).fetchone()
+        return Ranking(
+            team=r["team"],
+            tiers=json.loads(r["tiers_json"]),
+            notes=json.loads(r["notes_json"]),
+            status=r["status"],
+            version=r["version"],
+            updated_at=r["updated_at"],
+        )
+
+    def any_ranking_started(self) -> bool:
+        with self.tx() as c:
+            r = c.execute(
+                "SELECT COUNT(*) FROM rankings WHERE tiers_json != '[]' OR status='submitted' OR notes_json != '{}'"
+            ).fetchone()
+        return r[0] > 0
+
+    def save_tiers(self, team: str, tiers: list[list[str]], version: int) -> int:
+        with self.tx() as c:
+            cur = c.execute(
+                "UPDATE rankings SET tiers_json=?, version=version+1, updated_at=? "
+                "WHERE team=? AND version=? AND status='draft'",
+                (json.dumps(tiers), _now(), team, version),
+            )
+            if cur.rowcount == 0:
+                raise VersionConflict()
+            return c.execute("SELECT version FROM rankings WHERE team=?", (team,)).fetchone()[0]
+
+    def set_title(self, team: str, pid: str, title: str) -> None:
+        """Rename a project. Allowed only while that team's ranking is a draft."""
+        with self.tx() as c:
+            r = c.execute("SELECT status FROM rankings WHERE team=?", (team,)).fetchone()
+            if r["status"] != "draft":
+                raise VersionConflict()
+            c.execute("UPDATE projects SET title=? WHERE id=?", (title, pid))
+
+    def save_note(self, team: str, pid: str, note: str) -> None:
+        with self.tx() as c:
+            r = c.execute("SELECT notes_json, status FROM rankings WHERE team=?", (team,)).fetchone()
+            if r["status"] != "draft":
+                raise VersionConflict()
+            notes = json.loads(r["notes_json"])
+            if note.strip():
+                notes[pid] = note
+            else:
+                notes.pop(pid, None)
+            c.execute(
+                "UPDATE rankings SET notes_json=?, updated_at=? WHERE team=?", (json.dumps(notes), _now(), team)
+            )
+
+    def set_status(self, team: str, status: str, version: int | None = None) -> None:
+        with self.tx() as c:
+            if version is None:
+                c.execute("UPDATE rankings SET status=?, version=version+1 WHERE team=?", (status, team))
+            else:
+                cur = c.execute(
+                    "UPDATE rankings SET status=?, version=version+1 WHERE team=? AND version=?",
+                    (status, team, version),
+                )
+                if cur.rowcount == 0:
+                    raise VersionConflict()
+
+    # --------------------------------------------------------------- merge
+    def merge_state(self) -> MergeState:
+        with self.tx() as c:
+            r = c.execute("SELECT * FROM merge_state WHERE id=1").fetchone()
+        return MergeState(
+            decisions=json.loads(r["decisions_json"]),
+            placements={k: int(v) for k, v in json.loads(r["placements_json"]).items()},
+            answers=json.loads(r["answers_json"]),
+            final_tiers=json.loads(r["final_tiers_json"]) if r["final_tiers_json"] else None,
+            final_source_hash=r["final_source_hash"],
+            final_version=r["final_version"],
+        )
+
+    def _update_dict(self, column: str, key: str, value: object | None) -> None:
+        assert column in ("decisions_json", "placements_json", "answers_json")
+        with self.tx() as c:
+            d = json.loads(c.execute(f"SELECT {column} FROM merge_state WHERE id=1").fetchone()[0])
+            if value is None:
+                d.pop(key, None)
+            else:
+                d[key] = value
+            c.execute(f"UPDATE merge_state SET {column}=? WHERE id=1", (json.dumps(d),))
+
+    def set_decision(self, key: str, rel: str | None) -> None:
+        self._update_dict("decisions_json", key, rel)
+
+    def set_placement(self, pid: str, key: int | None) -> None:
+        self._update_dict("placements_json", pid, key)
+
+    def set_answer(self, key: str, rel: str | None) -> None:
+        self._update_dict("answers_json", key, rel)
+
+    def clear_answers(self) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE merge_state SET answers_json='{}', placements_json='{}' WHERE id=1")
+
+    def save_final(self, tiers: list[list[str]], source_hash: str | None, version: int | None) -> int:
+        """Store the final list. version=None forces (used by 'generate')."""
+        with self.tx() as c:
+            if source_hash is None:
+                sql = "UPDATE merge_state SET final_tiers_json=?, final_version=final_version+1 WHERE id=1"
+                params: tuple = (json.dumps(tiers),)
+            else:
+                sql = (
+                    "UPDATE merge_state SET final_tiers_json=?, final_source_hash=?, "
+                    "final_version=final_version+1 WHERE id=1"
+                )
+                params = (json.dumps(tiers), source_hash)
+            if version is not None:
+                sql += " AND final_version=?"
+                params = params + (version,)
+            cur = c.execute(sql, params)
+            if cur.rowcount == 0:
+                raise VersionConflict()
+            return c.execute("SELECT final_version FROM merge_state WHERE id=1").fetchone()[0]
+
+    def clear_final(self) -> None:
+        with self.tx() as c:
+            c.execute(
+                "UPDATE merge_state SET final_tiers_json=NULL, final_source_hash=NULL, "
+                "final_version=final_version+1 WHERE id=1"
+            )

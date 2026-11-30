@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% from "_merge_macros.html" import steps_nav %}
+{% block title %}Compare · Merge · Stack Rank{% endblock %}
+{% block content %}
+<h1>Merge</h1>
+{{ steps_nav(step, steps) }}
+
+<div class="panel">
+  <p style="margin-top:0">
+    <b>{{ result.anchors|length }}</b> projects were ranked by both teams.
+    The teams order <b>{{ n_conf }}</b> pair{{ "s" if n_conf != 1 }} of them in opposite ways{% if n_tie %}, and <b>{{ n_tie }}</b> pair{{ "s" if n_tie != 1 }} are tied by one team but not the other{% endif %}.
+    {% if result.consensus.unresolved %}<a class="btn primary" href="/merge/resolve">Resolve conflicts →</a>
+    {% else %}<a class="btn primary" href="/merge/place">Continue →</a>{% endif %}
+  </p>
+  <p class="small muted" style="margin-bottom:0">Lines connect each shared project's position in Team A's list to its position in Team B's list. Steeper and redder lines mean bigger disagreement. Grey projects were ranked by only one team.</p>
+</div>
+
+<div class="panel">
+  <div class="compare" id="compare">
+    <div class="col a">
+      <h3>Team A</h3>
+      <div class="clist">
+        {% for tier in ra.tiers %}
+        <div class="ctier"><span class="rk">{{ ranks_a[tier[0]] }}</span><span class="its">
+          {% for pid in tier %}<span class="citem {{ 'anchor' if pid in result.anchors }}" data-pid="{{ pid }}" title="{{ pid }} · {{ projects[pid].mentor }}">{{ titles[pid] }}</span>{% endfor %}
+        </span></div>
+        {% endfor %}
+      </div>
+    </div>
+    <div></div>
+    <div class="col b">
+      <h3>Team B</h3>
+      <div class="clist">
+        {% for tier in rb.tiers %}
+        <div class="ctier"><span class="rk">{{ ranks_b[tier[0]] }}</span><span class="its">
+          {% for pid in tier %}<span class="citem {{ 'anchor' if pid in result.anchors }}" data-pid="{{ pid }}" title="{{ pid }} · {{ projects[pid].mentor }}">{{ titles[pid] }}</span>{% endfor %}
+        </span></div>
+        {% endfor %}
+      </div>
+    </div>
+    <svg class="links" id="links"></svg>
+  </div>
+</div>
+
+<div class="panel">
+  <h2 style="margin-top:0">Shared projects by disagreement</h2>
+  <p class="small muted">Rank among the shared projects only. Shift is the difference in relative position: 0 means the same spot, 1 means top in one list and bottom in the other.</p>
+  <table>
+    <tr><th>Project</th><th>A rank</th><th>B rank</th><th>Shift</th></tr>
+    {% for d in disp %}
+    <tr data-pid="{{ d.pid }}">
+      <td>{{ titles[d.pid] }}</td>
+      <td>{{ d.a_rank }}</td>
+      <td>{{ d.b_rank }}</td>
+      <td>
+        {% set mag = (d.delta|abs) %}
+        <span class="pill {{ 'hard' if mag >= 0.34 else ('soft' if mag >= 0.15 else 'draft') }}">
+          {{ "%.2f"|format(mag) }} {% if d.delta > 0 %}(lower in B){% elif d.delta < 0 %}(higher in B){% endif %}
+        </span>
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+  const root = document.getElementById("compare");
+  const svg = document.getElementById("links");
+  const shifts = {};
+  {% for d in disp %}shifts[{{ d.pid|tojson }}] = {{ d.delta|abs }};{% endfor %}
+  function color(m) { return m >= 0.34 ? "#b42318" : m >= 0.15 ? "#c98a12" : "#9aa3b2"; }
+  function draw() {
+    const box = root.getBoundingClientRect();
+    svg.innerHTML = "";
+    const left = Object.fromEntries([...root.querySelectorAll(".col.a .citem.anchor")].map(e => [e.dataset.pid, e]));
+    for (const e of root.querySelectorAll(".col.b .citem.anchor")) {
+      const a = left[e.dataset.pid];
+      if (!a) continue;
+      // Connect the row edges (not the labels) so lines only cross the middle gutter.
+      const ra = a.getBoundingClientRect(), rb = e.getBoundingClientRect();
+      const rowA = a.closest(".ctier").getBoundingClientRect(), rowB = e.closest(".ctier").getBoundingClientRect();
+      const x1 = rowA.right - box.left, y1 = ra.top + ra.height / 2 - box.top;
+      const x2 = rowB.left - box.left, y2 = rb.top + rb.height / 2 - box.top;
+      const m = shifts[e.dataset.pid] || 0;
+      const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      const cx = (x1 + x2) / 2;
+      p.setAttribute("d", `M${x1},${y1} C${cx},${y1} ${cx},${y2} ${x2},${y2}`);
+      p.setAttribute("fill", "none");
+      p.setAttribute("stroke", color(m));
+      p.setAttribute("stroke-width", m >= 0.15 ? 2.5 : 1.5);
+      p.dataset.pid = e.dataset.pid;
+      svg.appendChild(p);
+      if (m >= 0.34) { a.classList.add("hot"); e.classList.add("hot"); }
+    }
+  }
+  function hl(pid, on) {
+    root.querySelectorAll(`[data-pid="${CSS.escape(pid)}"]`).forEach(n => {
+      if (n.tagName === "path") n.setAttribute("stroke-width", on ? 4 : (shifts[pid] >= 0.15 ? 2.5 : 1.5));
+      else n.style.outline = on ? "3px solid #2f5bd3" : "";
+    });
+  }
+  root.addEventListener("mouseover", e => { const t = e.target.closest(".citem.anchor"); if (t) hl(t.dataset.pid, true); });
+  root.addEventListener("mouseout", e => { const t = e.target.closest(".citem.anchor"); if (t) hl(t.dataset.pid, false); });
+  addEventListener("resize", draw);
+  draw();
+})();
+</script>
+{% endblock %}

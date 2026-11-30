@@ -1,0 +1,44 @@
+# Stack Rank Merge
+
+Two grading teams each stack-rank the term projects they graded (drag and drop, ties allowed). The admin then merges the two rankings step by step.
+
+## Run
+
+```bash
+uv sync
+cp .env.sample .env     # then edit .env and fill in the passcodes and secret key
+uv run uvicorn stackrank.main:app_factory --factory --host 0.0.0.0 --port 8000
+```
+
+The app reads `.env` from the directory it's started in. Real environment variables override values in `.env`. `.env` is git-ignored.
+
+| Variable | Purpose |
+|---|---|
+| `STACKRANK_PASSCODE_A/B/ADMIN` | One shared passcode per role. Each one that's missing is generated at startup and printed to the console. |
+| `STACKRANK_SECRET_KEY` | Signs the session cookies. If it isn't set, everyone is logged out whenever the server restarts. |
+| `STACKRANK_DB` | Path to the SQLite file (default `./stackrank.db`). |
+| `STACKRANK_HTTPS_ONLY=1` | Sends the cookie over HTTPS only. Set it when running behind a TLS proxy. |
+
+Run it behind HTTPS (for example Caddy or nginx) if it's reachable outside a trusted network.
+
+## Workflow
+
+1. **Admin → Setup**: upload a CSV with the columns `title,student_andrew_id,mentor_name,assigned`, where `assigned` is `A`, `B` or `both`. Each student's Andrew ID identifies their project, so Andrew IDs must be unique. Projects marked `both` are the *anchors* that tie the two rankings together. `samples/projects.csv` is a 20-project example.
+2. **Teams → Our ranking**: each team drags projects into ranks. Dropping a project onto a row ties it with that row; dropping it in the gap between rows gives it a new rank. Changes save automatically, and teammates see them within 10 seconds. Teams can add notes, which only the admin sees, and can edit project titles (✎ on a card). Titles are shared, so a renamed project shows the new title to the other team, in the merge and in the export. A team can submit once every project is ranked, and submitting locks its ranking. The admin can unlock it.
+3. **Admin → Merge**, available once both teams have submitted:
+   1. **Compare**: the two lists side by side, with a line linking each anchor's position in A to its position in B.
+   2. **Resolve conflicts**: for each pair of anchors the teams order in opposite ways, you pick the winner or call a tie, largest disagreement first. Pairs your earlier decisions already settle are skipped. A choice that would contradict earlier decisions is rejected. When one team tied a pair and the other didn't, the strict order is used, and you can override it.
+   3. **Place projects**: each single-team project goes between the same anchors it sat between in its team's list. Your conflict decisions can reverse those anchors, leaving no such spot; you then choose its position from a short list. When an A-only and a B-only project land in the same gap, you're asked which is better. Each team's own order is kept and binary insertion is used, so few questions are needed.
+   4. **Final list**: generate it, then fine-tune it by dragging. Moves that break an order both teams agreed on are flagged in red; orders that came from only one team are flagged in amber. These are warnings only, and your moves are always kept. Export as CSV or as a full JSON snapshot.
+
+Every decision and answer can be undone. If a team is unlocked and changes its ranking after the final list was generated, the final page shows that it's out of date and offers to regenerate it.
+
+## Development
+
+```bash
+uv run pytest
+```
+
+- `stackrank/merge.py`: all of the merge logic, as pure functions. Tested in `tests/test_merge.py`.
+- `stackrank/main.py`: the FastAPI routes. `tests/test_api.py` runs the whole flow end to end.
+- `stackrank/static/tierboard.js`: the shared drag-and-drop tier board. It uses SortableJS 1.15.2, kept in `static/vendor/`, so no CDN is needed.

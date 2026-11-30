@@ -1,0 +1,31 @@
+{% macro steps_nav(step, steps) -%}
+<div class="steps">
+  <a href="/merge/compare" class="{{ 'current' if step == 'compare' }}">1. Compare<span class="st">see where the teams disagree</span></a>
+  <a href="/merge/resolve" class="{{ 'current' if step == 'resolve' }} {{ steps.resolve }}">2. Resolve conflicts<span class="st">{{ {'done': '✓ done', 'todo': 'needs decisions', 'blocked': 'blocked'}[steps.resolve] }}</span></a>
+  <a href="/merge/place" class="{{ 'current' if step == 'place' }} {{ steps.place }}">3. Place projects<span class="st">{{ {'done': '✓ done', 'todo': 'needs answers', 'blocked': 'after step 2'}[steps.place] }}</span></a>
+  <a href="/merge/final" class="{{ 'current' if step == 'final' }} {{ steps.final }}">4. Final list<span class="st">{{ {'done': '✓ generated', 'todo': 'ready to generate', 'blocked': 'after step 3'}[steps.final] }}</span></a>
+</div>
+{%- endmacro %}
+
+{% macro src_pill(p) -%}
+<span class="pill {{ p.assigned|lower }}">{{ {"A": "Team A only", "B": "Team B only", "both": "both teams"}[p.assigned] }}</span>
+{%- endmacro %}
+
+{% macro relphrase(titles, x, r, y) -%}
+{%- if r == ">" -%}<b>{{ titles[x] }}</b> above <b>{{ titles[y] }}</b>
+{%- elif r == "<" -%}<b>{{ titles[y] }}</b> above <b>{{ titles[x] }}</b>
+{%- else -%}<b>{{ titles[x] }}</b> tied with <b>{{ titles[y] }}</b>{%- endif -%}
+{%- endmacro %}
+
+{% macro project_box(p, ra, rb, ranks_a, ranks_b) -%}
+<div class="proj">
+  <h3>{{ p.title }}</h3>
+  <div class="small muted">{{ p.andrew_id }}{% if p.mentor %} · mentor: {{ p.mentor }}{% endif %}</div>
+  <div style="margin:6px 0">{{ src_pill(p) }}
+    {% if p.id in ranks_a %}<span class="pill a">A #{{ ranks_a[p.id] }}</span>{% endif %}
+    {% if p.id in ranks_b %}<span class="pill b">B #{{ ranks_b[p.id] }}</span>{% endif %}
+  </div>
+  {% if ra.notes.get(p.id) %}<div class="note a"><span class="who">Team A note</span>{{ ra.notes[p.id] }}</div>{% endif %}
+  {% if rb.notes.get(p.id) %}<div class="note b"><span class="who">Team B note</span>{{ rb.notes[p.id] }}</div>{% endif %}
+</div>
+{%- endmacro %}

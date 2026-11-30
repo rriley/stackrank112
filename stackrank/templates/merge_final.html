@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% from "_merge_macros.html" import steps_nav %}
+{% block title %}Final list · Merge · Stack Rank{% endblock %}
+{% block content %}
+<h1>Merge</h1>
+{{ steps_nav(step, steps) }}
+
+{% if ms.final_tiers is none %}
+  {% if result.proposal %}
+  <div class="panel">
+    <p style="margin-top:0">The merged ranking is ready. Generate the final list, then fine-tune it by dragging.</p>
+    <form method="post" action="/merge/final/generate"><button class="primary">Generate final list</button></form>
+    <h2>Preview</h2>
+    <ol>{% for tier in result.proposal %}<li>{{ tier|map("extract", titles)|join(" = ") }}</li>{% endfor %}</ol>
+  </div>
+  {% else %}
+  <div class="flash warn">Finish the earlier steps first. <a href="/merge/{{ result.stage }}">Continue →</a></div>
+  {% endif %}
+{% else %}
+  {% if stale %}
+  <div class="flash warn">
+    The rankings, decisions or placements have changed since this final list was generated.
+    {% if result.proposal %}
+      <form method="post" action="/merge/final/generate" class="inline"
+            onsubmit="return confirm('Regenerate the final list from the merge? Your manual edits to the final list will be lost.')">
+        <button>Regenerate from merge</button>
+      </form>
+    {% else %}
+      Finish the merge steps (<a href="/merge/{{ result.stage }}">continue</a>) to regenerate it.
+    {% endif %}
+  </div>
+  {% endif %}
+
+  <div class="toolbar">
+    <a class="btn primary" href="/export/final.csv">Export CSV</a>
+    <a class="btn" href="/export/snapshot.json">Download full snapshot (JSON)</a>
+    <button id="undo-btn" disabled>Undo</button>
+    {% if not stale and result.proposal %}
+    <form method="post" action="/merge/final/generate" class="inline"
+          onsubmit="return confirm('Throw away manual edits and regenerate from the merge?')"><button>Reset to merged</button></form>
+    {% endif %}
+    <span class="status" id="save-status"></span>
+  </div>
+
+  <div class="final-layout">
+    <div>
+      <p class="small muted" style="margin-top:0">
+        <span class="pill a">A #n</span> / <span class="pill b">B #n</span> are each team's original rank.
+        The colour stripe shows who ranked it: <span style="color:var(--a)">■</span> Team A only,
+        <span style="color:var(--b)">■</span> Team B only, <span style="color:var(--anchor)">■</span> both.
+      </p>
+      <div id="board" class="board"></div>
+    </div>
+    <aside class="panel">
+      <b>Order check</b>
+      <p class="small muted">Orders from the teams' rankings that this list breaks. These are warnings only; your edits are kept.</p>
+      <div id="violations"></div>
+    </aside>
+  </div>
+  <script type="application/json" id="data">{{ data|tojson }}</script>
+{% endif %}
+{% endblock %}
+{% block scripts %}
+{% if ms.final_tiers is not none %}
+<script src="/static/vendor/Sortable.min.js"></script>
+<script type="module" src="/static/final.js"></script>
+{% endif %}
+{% endblock %}

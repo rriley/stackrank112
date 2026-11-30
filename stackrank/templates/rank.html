@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}{{ role_label }} ranking · Stack Rank{% endblock %}
+{% block content %}
+<h1>{{ role_label }} — stack rank</h1>
+<p class="muted">Best project at the top. Drag a project <b>onto</b> a row to tie it with that row, or into the gap
+  <b>between</b> rows to give it its own rank. Drag a row by its number to move the whole rank. Changes save automatically
+  and teammates see them within a few seconds.</p>
+
+<div class="flash ok" id="locked-banner" hidden>This ranking has been submitted and is locked. Ask the admin to unlock it if you need to make changes.</div>
+
+<div class="toolbar">
+  <button class="primary" id="submit-btn" disabled>Submit ranking</button>
+  <span class="status" id="save-status">Loading…</span>
+</div>
+
+<div id="tray-wrap" class="panel">
+  <div class="toolbar" style="margin:0 0 6px">
+    <b>Unranked (<span id="unranked-count">0</span>)</b>
+    <button class="link small" id="sort-unranked" type="button">append all to bottom</button>
+  </div>
+  <div id="tray" class="tray"></div>
+</div>
+
+<div id="board" class="board"></div>
+
+<dialog id="note-dlg">
+  <h3 style="margin-top:0">Edit project</h3>
+  <p class="small muted sub" style="margin-top:-8px"></p>
+  <label class="small"><b>Title</b><br>
+    <input type="text" class="title-input" maxlength="200" style="width:100%"></label>
+  <p class="small muted" style="margin-top:4px">The title is shared: the other team and the admin see your change too.</p>
+  <label class="small"><b>Note</b><br><textarea maxlength="5000"></textarea></label>
+  <p class="small muted" style="margin-top:4px">Notes are visible to your team and the admin (used when merging), not to the other team.</p>
+  <p style="text-align:right">
+    <button class="cancel" type="button">Close</button>
+    <button class="primary save" type="button">Save</button>
+  </p>
+</dialog>
+
+<script type="application/json" id="data">{{ data|tojson }}</script>
+{% endblock %}
+{% block scripts %}
+<script src="/static/vendor/Sortable.min.js"></script>
+<script type="module" src="/static/rank.js"></script>
+{% endblock %}

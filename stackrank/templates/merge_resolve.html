@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% from "_merge_macros.html" import steps_nav, relphrase, project_box %}
+{% block title %}Resolve · Merge · Stack Rank{% endblock %}
+{% block content %}
+<h1>Merge</h1>
+{{ steps_nav(step, steps) }}
+
+{% set cons = result.consensus %}
+{% set strict = cons.conflicts|selectattr("kind", "equalto", "conflict")|list %}
+{% set ties = cons.conflicts|selectattr("kind", "equalto", "tie_vs_strict")|list %}
+
+{% if cons.cycle %}
+<div class="flash error">
+  The current decisions contradict each other: {{ cons.cycle|map("extract", titles)|join(" → ") }}.
+  Undo one of the decisions below to continue.
+</div>
+{% endif %}
+
+{% if cons.unresolved %}
+  {% set c = cons.unresolved[0] %}
+  {% set done = strict|length - cons.unresolved|length %}
+  <div class="panel">
+    <div class="toolbar" style="margin-bottom:0">
+      <b>Conflict {{ done + 1 }} of up to {{ strict|length }}</b>
+      <span class="status">{{ cons.unresolved|length }} left. Each decision can settle others automatically through transitivity.</span>
+    </div>
+    <div class="progress"><div style="width: {{ (100 * done / (strict|length or 1))|round }}%"></div></div>
+    <p class="says a">Team A ranked {{ relphrase(titles, c.x, c.a, c.y) }} (A #{{ ranks_a[c.x] }} vs #{{ ranks_a[c.y] }}).</p>
+    <p class="says b">Team B ranked {{ relphrase(titles, c.x, c.b, c.y) }} (B #{{ ranks_b[c.x] }} vs #{{ ranks_b[c.y] }}).</p>
+    <div class="vs" style="margin-top:12px">
+      {{ project_box(projects[c.x], ra, rb, ranks_a, ranks_b) }}
+      <div class="mid">vs</div>
+      {{ project_box(projects[c.y], ra, rb, ranks_a, ranks_b) }}
+    </div>
+    <div class="choices">
+      {% for rel, label in [(">", titles[c.x] ~ " ranks higher"), ("=", "Tie"), ("<", titles[c.y] ~ " ranks higher")] %}
+      <form method="post" action="/merge/decision" class="inline">
+        <input type="hidden" name="x" value="{{ c.x }}"><input type="hidden" name="y" value="{{ c.y }}">
+        <input type="hidden" name="rel" value="{{ rel }}">
+        <button class="{{ 'primary' if rel != '=' }}">{{ label }}</button>
+      </form>
+      {% endfor %}
+    </div>
+  </div>
+  {% if cons.unresolved|length > 1 %}
+  <details class="panel"><summary>Other unresolved conflicts ({{ cons.unresolved|length - 1 }})</summary>
+    <ul>{% for c2 in cons.unresolved[1:] %}<li>{{ titles[c2.x] }} vs {{ titles[c2.y] }} <span class="muted small">(disagreement {{ "%.2f"|format(c2.score) }})</span></li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+{% elif not cons.cycle %}
+  <div class="flash ok">
+    {% if strict %}All conflicts between shared projects are resolved.{% else %}The teams don't contradict each other on any shared projects.{% endif %}
+    <a class="btn primary" href="/merge/place">Continue to placement →</a>
+  </div>
+  <div class="panel">
+    <b>Agreed order of shared projects</b>
+    <ol>{% for tier in cons.order %}<li>{{ tier|map("extract", titles)|join(" = ") }}</li>{% endfor %}</ol>
+  </div>
+{% endif %}
+
+{% set decided = strict|selectattr("key", "in", ms.decisions)|list %}
+{% set implied = strict|selectattr("key", "in", cons.implied)|list %}
+{% if decided or implied %}
+<div class="panel">
+  <h2 style="margin-top:0">Your decisions</h2>
+  <table>
+    <tr><th>Pair</th><th>Team A</th><th>Team B</th><th>Decision</th><th></th></tr>
+    {% for c in decided %}
+    {% set r = ms.decisions[c.key] %}
+    <tr>
+      <td>{{ titles[c.x] }} / {{ titles[c.y] }}</td>
+      <td class="small">{{ relphrase(titles, c.x, c.a, c.y) }}</td>
+      <td class="small">{{ relphrase(titles, c.x, c.b, c.y) }}</td>
+      <td class="small">{{ relphrase(titles, c.x, r, c.y) }}</td>
+      <td><form method="post" action="/merge/decision" class="inline">
+        <input type="hidden" name="x" value="{{ c.x }}"><input type="hidden" name="y" value="{{ c.y }}">
+        <input type="hidden" name="rel" value="clear"><button class="link">undo</button></form></td>
+    </tr>
+    {% endfor %}
+    {% for c in implied %}
+    <tr class="muted">
+      <td>{{ titles[c.x] }} / {{ titles[c.y] }}</td>
+      <td class="small">{{ relphrase(titles, c.x, c.a, c.y) }}</td>
+      <td class="small">{{ relphrase(titles, c.x, c.b, c.y) }}</td>
+      <td class="small">{{ relphrase(titles, c.x, cons.implied[c.key], c.y) }} <i>(follows from your other decisions)</i></td>
+      <td></td>
+    </tr>
+    {% endfor %}
+  </table>
+</div>
+{% endif %}
+
+{% if ties %}
+<div class="panel">
+  <h2 style="margin-top:0">One team tied, the other didn't</h2>
+  <p class="small muted">The strict order is used unless you override it.</p>
+  <table>
+    <tr><th>Pair</th><th>Team A</th><th>Team B</th><th>Used</th><th>Override</th></tr>
+    {% for c in ties %}
+    {% set used = ms.decisions.get(c.key, c.default) %}
+    <tr>
+      <td>{{ titles[c.x] }} / {{ titles[c.y] }}</td>
+      <td class="small">{{ relphrase(titles, c.x, c.a, c.y) }}</td>
+      <td class="small">{{ relphrase(titles, c.x, c.b, c.y) }}</td>
+      <td class="small">{{ relphrase(titles, c.x, used, c.y) }}{% if c.key in ms.decisions %} <span class="pill draft">overridden</span>{% endif %}</td>
+      <td>
+        <form method="post" action="/merge/decision" class="inline">
+          <input type="hidden" name="x" value="{{ c.x }}"><input type="hidden" name="y" value="{{ c.y }}">
+          <select name="rel" onchange="this.form.submit()">
+            <option value="" selected disabled>change…</option>
+            <option value=">">{{ titles[c.x] }} higher</option>
+            <option value="=">tie</option>
+            <option value="<">{{ titles[c.y] }} higher</option>
+            {% if c.key in ms.decisions %}<option value="clear">back to default</option>{% endif %}
+          </select>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+</div>
+{% endif %}
+{% endblock %}

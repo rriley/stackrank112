@@ -1,0 +1,245 @@
+import csv
+import io
+import re
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from stackrank.main import create_app
+from stackrank.merge import pair_key
+
+CODES = {"A": "alpha-code", "B": "bravo-code", "admin": "admin-code"}
+# The sample CSV, with Andrew IDs replaced by p01..p20 so tests can refer to them.
+_rows = list(csv.reader(io.StringIO((Path(__file__).parent.parent / "samples" / "projects.csv").read_text())))
+assert _rows[0] == ["title", "student_andrew_id", "mentor_name", "assigned"]
+SAMPLE = "\n".join([",".join(_rows[0])] + [f"{t},p{i:02d},{m},{a}" for i, (t, _, m, a) in enumerate(_rows[1:], 1)])
+
+
+@pytest.fixture
+def app(tmp_path):
+    return create_app(db_path=str(tmp_path / "t.db"), passcodes=CODES, secret_key="x" * 32)
+
+
+def login(app, role):
+    c = TestClient(app)
+    r = c.post("/login", data={"passcode": CODES[role]}, follow_redirects=False)
+    assert r.status_code == 303
+    return c
+
+
+def upload(admin, text=SAMPLE, confirm=""):
+    return admin.post("/admin/projects", files={"file": ("p.csv", text, "text/csv")}, data={"confirm": confirm})
+
+
+def save(client, tiers):
+    v = client.get("/api/ranking").json()["version"]
+    r = client.put("/api/ranking", json={"tiers": tiers, "version": v})
+    assert r.status_code == 200, r.text
+    return r.json()["version"]
+
+
+def test_login_and_role_gates(app):
+    anon = TestClient(app)
+    assert anon.get("/admin", follow_redirects=False).headers["location"] == "/login"
+    assert anon.get("/api/ranking").status_code == 401
+    bad = anon.post("/login", data={"passcode": "nope"}, follow_redirects=False)
+    assert bad.headers["location"] == "/login"
+    a = login(app, "A")
+    assert a.get("/api/final").status_code == 403
+    assert a.get("/admin", follow_redirects=False).headers["location"] == "/login"
+    assert a.post("/admin/reset", data={"confirm": "RESET"}).status_code == 403
+
+
+def test_csv_validation(app):
+    admin = login(app, "admin")
+    r = upload(admin, "title,mentor_name\nx,m\n")
+    assert "Missing column(s): student_andrew_id, assigned" in r.text
+    r = upload(admin, "title,student_andrew_id,mentor_name,assigned\nX,jdoe,M,A\nY,JDoe,M,B\n")
+    assert "appears more than once" in r.text  # Andrew IDs are case-insensitive
+    r = upload(admin, "title,student_andrew_id,mentor_name,assigned\nX,j doe,M,A\n")
+    assert "doesn&#39;t look like an Andrew ID" in r.text
+    # Header spelling is flexible; mentor is optional.
+    r = upload(admin, "Title,Student Andrew ID,Assigned\nX,jdoe,both\n")
+    assert "Imported 1 projects" in r.text
+
+
+def test_full_flow(app):
+    admin = login(app, "admin")
+    r = upload(admin)
+    assert "Imported 20 projects" in r.text
+
+    a, b = login(app, "A"), login(app, "B")
+    da, db_ = a.get("/api/ranking").json(), b.get("/api/ranking").json()
+    assert len(da["unranked"]) == 13 and len(db_["unranked"]) == 13
+    # Isolation: team A cannot place team B's projects.
+    v = da["version"]
+    assert a.put("/api/ranking", json={"tiers": [["p14"]], "version": v}).status_code == 400
+
+    # Team A: anchors p01>p02>p03>p04>p05>p06 with A-only projects interleaved; ties allowed.
+    tiers_a = [["p07"], ["p01"], ["p08", "p09"], ["p02"], ["p03"], ["p10"], ["p04"], ["p11"],
+               ["p05"], ["p12"], ["p06"], ["p13"]]
+    # Team B swaps p02/p03 and p05/p06.
+    tiers_b = [["p01"], ["p14"], ["p03"], ["p15"], ["p02"], ["p16"], ["p04"], ["p17", "p18"],
+               ["p06"], ["p05"], ["p19"], ["p20"]]
+
+    # Optimistic concurrency: a stale version gets 409 with the current state.
+    va = save(a, tiers_a[:3])
+    stale = a.put("/api/ranking", json={"tiers": tiers_a, "version": va - 1})
+    assert stale.status_code == 409 and stale.json()["conflict"]
+
+    # Submit is blocked until everything is ranked.
+    assert a.post("/api/ranking/submit", json={"version": va}).status_code == 400
+    va = save(a, tiers_a)
+    assert a.put("/api/ranking/note", json={"pid": "p02", "note": "great demo"}).status_code == 200
+    assert a.post("/api/ranking/submit", json={"version": va}).json()["status"] == "submitted"
+    # Locked after submit.
+    assert a.put("/api/ranking", json={"tiers": tiers_a, "version": va + 1}).status_code == 409
+
+    # Merge not available until both submit.
+    r = admin.get("/merge/compare", follow_redirects=False)
+    assert r.headers["location"] == "/admin"
+
+    vb = save(b, tiers_b)
+    b.post("/api/ranking/submit", json={"version": vb})
+    assert "Team B" not in a.get("/api/ranking").text  # payload is team A's only
+    assert a.get("/api/ranking").json()["team"] == "A"
+
+    assert admin.get("/merge/compare").status_code == 200
+
+    # Resolve conflicts: take Team A's side on p02/p03, Team B's side on p05/p06.
+    page = admin.get("/merge/resolve").text
+    assert "Conflict 1 of up to 2" in page
+    admin.post("/merge/decision", data={"x": "p02", "y": "p03", "rel": ">"})
+    admin.post("/merge/decision", data={"x": "p05", "y": "p06", "rel": "<"})
+    assert "All conflicts between shared projects are resolved" in admin.get("/merge/resolve").text
+
+    # p12 (A: between p05 and p06) is displaced because p06 now ranks above p05.
+    page = admin.get("/merge/place").text
+    assert "Needs your placement" in page and "Group Chat Summarizer" in page
+    # Out-of-range placement is rejected; key 19 = tied with anchor tier 9 doesn't exist.
+    assert admin.post("/merge/placement", data={"pid": "p12", "key": "99"}).status_code == 400
+    assert "Tutor Matcher" in page  # B put p15 between p03 and p02, which the decision flipped
+
+    # Place displaced projects (first offered slot) and answer pairwise questions
+    # with a simple oracle: lower id = better.
+    for _ in range(50):
+        page = admin.get("/merge/place").text
+        if "Every project has a place" in page:
+            break
+        if "Needs your placement" in page:
+            pid = re.search(r'name="pid" value="([^"]+)">\s*<select', page).group(1)
+            key = re.search(r'<option value="(\d+)">', page).group(1)
+            assert admin.post("/merge/placement", data={"pid": pid, "key": key}).status_code == 200
+            continue
+        m = re.search(r'name="b" value="([^"]+)"><input type="hidden" name="a" value="([^"]+)">', page)
+        assert m, page
+        bq, aq = m.groups()
+        rel = ">" if bq < aq else "<"
+        admin.post("/merge/answer", data={"b": bq, "a": aq, "rel": rel})
+    else:
+        pytest.fail("placement did not converge")
+
+    admin.post("/merge/final/generate")
+    final = admin.get("/api/final").json()
+    flat = [p for t in final["tiers"] for p in t]
+    assert sorted(flat) == [f"p{i:02d}" for i in range(1, 21)]
+    assert final["violations"] == [] or all(v["severity"] != "hard" for v in final["violations"])
+
+    # Manual edit that breaks an agreed order (p01 above p04 in both) is saved with a hard warning.
+    tiers = [t[:] for t in final["tiers"]]
+    pos1 = next(i for i, t in enumerate(tiers) if "p01" in t)
+    pos4 = next(i for i, t in enumerate(tiers) if "p04" in t)
+    tiers[pos1].remove("p01")
+    tiers[pos4].remove("p04")
+    tiers[pos1].append("p04")
+    tiers[pos4].append("p01")
+    tiers = [t for t in tiers if t]
+    r = admin.put("/api/final", json={"tiers": tiers, "version": final["version"]})
+    assert r.status_code == 200
+    assert any(v["severity"] == "hard" and (v["x"], v["y"]) == ("p01", "p04") for v in r.json()["violations"])
+    # Missing projects are rejected.
+    assert admin.put("/api/final", json={"tiers": tiers[1:], "version": r.json()["version"]}).status_code == 400
+
+    out = admin.get("/export/final.csv")
+    rows = list(csv.DictReader(io.StringIO(out.text)))
+    assert len(rows) == 20
+    assert list(rows[0])[:4] == ["final_rank", "title", "student_andrew_id", "mentor_name"]
+    p02 = next(r for r in rows if r["student_andrew_id"] == "p02")
+    assert p02["title"] == "Recipe Recommender" and p02["mentor_name"]
+    assert p02["notes_a"] == "great demo" and p02["source"] == "Both (anchor)"
+    assert p02["team_a_rank"] and p02["team_b_rank"]
+
+    # Unlock marks the final list stale.
+    admin.post("/admin/unlock/A")
+    vb2 = a.get("/api/ranking").json()["version"]
+    swapped = [t[:] for t in tiers_a]
+    swapped[0], swapped[1] = swapped[1], swapped[0]
+    a.put("/api/ranking", json={"tiers": swapped, "version": vb2})
+    a.post("/api/ranking/submit", json={"version": vb2 + 1})
+    assert "have changed since this final list was generated" in admin.get("/merge/final").text
+
+
+def test_reupload_requires_reset_confirmation(app):
+    admin = login(app, "admin")
+    upload(admin)
+    a = login(app, "A")
+    save(a, [["p01"]])
+    r = upload(admin)
+    assert "Type RESET" in r.text
+    r = upload(admin, confirm="RESET")
+    assert "Imported 20 projects" in r.text
+    assert a.get("/api/ranking").json()["tiers"] == []
+
+
+def test_decision_cycle_rejected(app):
+    admin = login(app, "admin")
+    upload(admin, "title,student_andrew_id,mentor_name,assigned\nX,x,M,both\nY,y,M,both\nZ,z,M,both\n")
+    a, b = login(app, "A"), login(app, "B")
+    va = save(a, [["x"], ["y"], ["z"]])
+    a.post("/api/ranking/submit", json={"version": va})
+    vb = save(b, [["z"], ["y"], ["x"]])
+    b.post("/api/ranking/submit", json={"version": vb})
+    admin.post("/merge/decision", data={"x": "x", "y": "y", "rel": ">"})
+    admin.post("/merge/decision", data={"x": "y", "y": "z", "rel": ">"})
+    # x>y>z already implies x>z; deciding z>x is a contradiction... but x|z is no longer
+    # unresolved. Pose it directly to verify the server-side check.
+    r = admin.post("/merge/decision", data={"x": "z", "y": "x", "rel": ">"})
+    assert "contradicts earlier decisions" in r.text
+    assert admin.get("/merge/resolve").text.count("follows from your other decisions") == 1
+    assert pair_key("x", "z") == "x|z"
+
+
+def test_teams_can_edit_titles(app):
+    admin = login(app, "admin")
+    upload(admin)
+    a, b = login(app, "A"), login(app, "B")
+
+    def put(client, pid, title):
+        return client.put("/api/project/title", json={"pid": pid, "title": title})
+
+    # Team A renames a shared project; whitespace is tidied. Team B sees it.
+    r = put(a, "p01", "  Campus   Bike Share v2 ")
+    assert r.status_code == 200 and r.json()["title"] == "Campus Bike Share v2"
+    assert b.get("/api/ranking").json()["titles"]["p01"] == "Campus Bike Share v2"
+    # Teams can only rename projects they rank; titles can't be empty or too long.
+    assert put(a, "p14", "Nope").status_code == 400
+    assert put(b, "p14", "Accessible Campus Map").status_code == 200
+    assert put(a, "p01", "   ").status_code == 400
+    assert put(a, "p01", "x" * 201).status_code == 400
+    assert a.put("/api/project/title", json={"pid": "p01", "title": "x"}).status_code == 200
+    assert TestClient(app).put("/api/project/title", json={"pid": "p01", "title": "x"}).status_code == 401
+    assert admin.put("/api/project/title", json={"pid": "p01", "title": "x"}).status_code == 403
+    put(a, "p01", "Campus Bike Share v2")
+    # The other team's payload never includes titles of projects it doesn't rank.
+    assert "p07" not in b.get("/api/ranking").json()["titles"]
+
+    # Locked once the team submits.
+    tiers = [[p] for p in a.get("/api/ranking").json()["unranked"]]
+    v = save(a, tiers)
+    a.post("/api/ranking/submit", json={"version": v})
+    assert put(a, "p02", "Too late").status_code == 409
+
+    # The admin pages show the new titles.
+    assert "Campus Bike Share v2" in admin.get("/admin").text
+    assert "Accessible Campus Map" in admin.get("/admin").text

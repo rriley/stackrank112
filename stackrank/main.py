@@ -1,0 +1,536 @@
+"""FastAPI application: team ranking, admin setup and the merge wizard."""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, Form, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel
+from starlette.middleware.sessions import SessionMiddleware
+
+from . import merge as M
+from .auth import ROLE_LABELS, LoginRequired, api_role, current_role, load_passcodes, match_passcode, page_role
+from .csvio import CsvError, export_final, parse_projects
+from .db import Project, Store, VersionConflict
+
+HERE = Path(__file__).parent
+TEAMS = ("A", "B")
+RELS = (">", "<", "=")
+SAMPLE_CSV = """title,student_andrew_id,mentor_name,assigned
+Example Project One,astudent,Dr. Mentor,both
+Example Project Two,bstudent,Dr. Mentor,A
+Example Project Three,cstudent,Prof. Advisor,B
+"""
+
+
+class TiersIn(BaseModel):
+    tiers: list[list[str]]
+    version: int
+
+
+class NoteIn(BaseModel):
+    pid: str
+    note: str
+
+
+class TitleIn(BaseModel):
+    pid: str
+    title: str
+
+
+MAX_TITLE = 200
+
+
+class VersionIn(BaseModel):
+    version: int
+
+
+def create_app(
+    db_path: str | None = None,
+    passcodes: dict[str, str] | None = None,
+    secret_key: str | None = None,
+) -> FastAPI:
+    app = FastAPI(title="Stack Rank Merge", docs_url=None, redoc_url=None, openapi_url=None)
+    store = Store(db_path or os.environ.get("STACKRANK_DB", "stackrank.db"))
+    codes = passcodes or load_passcodes()
+    secret = secret_key or os.environ.get("STACKRANK_SECRET_KEY") or secrets.token_hex(32)
+    app.add_middleware(
+        SessionMiddleware,
+        secret_key=secret,
+        same_site="strict",
+        https_only=os.environ.get("STACKRANK_HTTPS_ONLY", "") == "1",
+        max_age=60 * 60 * 24 * 14,
+    )
+    app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+    templates = Jinja2Templates(directory=HERE / "templates")
+    templates.env.filters["extract"] = lambda key, mapping: mapping.get(key, key)
+    app.state.store = store
+
+    # ------------------------------------------------------------ helpers
+
+    def flash(request: Request, msg: str, kind: str = "info") -> None:
+        request.session.setdefault("flash", []).append([kind, msg])
+
+    def render(request: Request, name: str, **ctx: Any) -> Response:
+        role = current_role(request)
+        flashes = request.session.pop("flash", [])
+        return templates.TemplateResponse(
+            request,
+            name,
+            {"role": role, "role_label": ROLE_LABELS.get(role or "", ""), "flashes": flashes, **ctx},
+        )
+
+    def redirect(url: str) -> RedirectResponse:
+        return RedirectResponse(url, status_code=303)
+
+    def project_map() -> dict[str, Project]:
+        return {p.id: p for p in store.projects()}
+
+    def team_pids(projects: dict[str, Project], team: str) -> set[str]:
+        return {pid for pid, p in projects.items() if p.ranked_by(team)}
+
+    def ranking_payload(team: str, projects: dict[str, Project]) -> dict:
+        r = store.ranking(team)
+        mine = team_pids(projects, team)
+        ranked = {p for t in r.tiers for p in t}
+        return {
+            "team": team,
+            "version": r.version,
+            "status": r.status,
+            "tiers": r.tiers,
+            "unranked": [pid for pid in projects if pid in mine and pid not in ranked],
+            "notes": r.notes,
+            "titles": {pid: projects[pid].title for pid in mine},
+            "updated_at": r.updated_at,
+        }
+
+    def merge_ctx() -> dict:
+        projects = project_map()
+        ra, rb = store.ranking("A"), store.ranking("B")
+        ms = store.merge_state()
+        assigned = {pid: p.assigned for pid, p in projects.items()}
+        result = M.compute_merge(assigned, ra.tiers, rb.tiers, ms.decisions, ms.placements, ms.answers)
+        source_hash = M.state_hash(assigned, ra.tiers, rb.tiers, ms.decisions, ms.placements, ms.answers)
+        return {
+            "projects": projects,
+            "titles": {pid: p.title for pid, p in projects.items()},
+            "ra": ra,
+            "rb": rb,
+            "ms": ms,
+            "result": result,
+            "source_hash": source_hash,
+            "ranks_a": M.competition_ranks(ra.tiers),
+            "ranks_b": M.competition_ranks(rb.tiers),
+        }
+
+    def merge_ready() -> bool:
+        return all(store.ranking(t).status == "submitted" for t in TEAMS) and bool(store.projects())
+
+    def require_merge_ready(request: Request) -> RedirectResponse | None:
+        if not merge_ready():
+            flash(request, "Both teams must submit their rankings before merging.", "warn")
+            return redirect("/admin")
+        return None
+
+    def step_status(ctx: dict) -> dict:
+        res: M.MergeResult = ctx["result"]
+        return {
+            "resolve": "done" if res.consensus.complete else "todo",
+            "place": "done" if res.proposal is not None else ("todo" if res.consensus.complete else "blocked"),
+            "final": "done" if ctx["ms"].final_tiers else ("todo" if res.proposal is not None else "blocked"),
+        }
+
+    def violations_json(final: list[list[str]], ctx: dict) -> list[dict]:
+        return [asdict(v) for v in M.constraint_violations(final, ctx["ra"].tiers, ctx["rb"].tiers)]
+
+    def rel_for_storage(x: str, y: str, r: str) -> tuple[str, str]:
+        """Return (pair_key, relation of key's first element vs second)."""
+        return M.pair_key(x, y), (r if x < y else M.FLIP[r])
+
+    @app.exception_handler(LoginRequired)
+    async def _login_required(request: Request, exc: LoginRequired) -> Response:
+        return redirect("/login")
+
+    # ------------------------------------------------------------- auth
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon() -> Response:
+        return Response(status_code=204)
+
+    @app.get("/")
+    def index(request: Request) -> Response:
+        role = current_role(request)
+        if role == "admin":
+            return redirect("/admin")
+        if role in TEAMS:
+            return redirect("/rank")
+        return redirect("/login")
+
+    @app.get("/login")
+    def login_page(request: Request) -> Response:
+        return render(request, "login.html")
+
+    @app.post("/login")
+    def login(request: Request, passcode: str = Form(...)) -> Response:
+        role = match_passcode(codes, passcode.strip())
+        if role is None:
+            flash(request, "Unknown passcode.", "error")
+            return redirect("/login")
+        request.session.clear()
+        request.session["role"] = role
+        return redirect("/")
+
+    @app.post("/logout")
+    def logout(request: Request) -> Response:
+        request.session.clear()
+        return redirect("/login")
+
+    # ------------------------------------------------------------ admin
+
+    @app.get("/admin")
+    def admin_page(request: Request, _: str = Depends(page_role("admin"))) -> Response:
+        projects = store.projects()
+        counts = {k: sum(1 for p in projects if p.assigned == k) for k in ("A", "B", "both")}
+        teams = []
+        pm = {p.id: p for p in projects}
+        for t in TEAMS:
+            r = store.ranking(t)
+            total = len(team_pids(pm, t))
+            ranked = sum(len(x) for x in r.tiers)
+            teams.append({"team": t, "label": ROLE_LABELS[t], "status": r.status, "ranked": ranked,
+                          "total": total, "updated_at": r.updated_at})
+        return render(request, "admin.html", projects=projects, counts=counts, teams=teams,
+                      started=store.any_ranking_started(), ready=merge_ready())
+
+    @app.get("/admin/sample.csv")
+    def sample_csv(_: str = Depends(api_role("admin"))) -> Response:
+        return PlainTextResponse(SAMPLE_CSV, media_type="text/csv",
+                                 headers={"Content-Disposition": 'attachment; filename="projects-template.csv"'})
+
+    @app.post("/admin/projects")
+    async def upload_projects(
+        request: Request, file: UploadFile, confirm: str = Form(""), _: str = Depends(api_role("admin"))
+    ) -> Response:
+        if store.any_ranking_started() and confirm != "RESET":
+            flash(request, "Rankings already exist. Type RESET to replace the project list and erase all rankings.",
+                  "error")
+            return redirect("/admin")
+        raw = await file.read()
+        try:
+            projects = parse_projects(raw.decode("utf-8-sig"))
+        except UnicodeDecodeError:
+            flash(request, "CSV must be UTF-8 encoded.", "error")
+            return redirect("/admin")
+        except CsvError as e:
+            flash(request, f"CSV error: {e}", "error")
+            return redirect("/admin")
+        store.replace_projects(projects)
+        flash(request, f"Imported {len(projects)} projects. Rankings and merge state were reset.", "ok")
+        return redirect("/admin")
+
+    @app.post("/admin/reset")
+    def reset(request: Request, confirm: str = Form(""), _: str = Depends(api_role("admin"))) -> Response:
+        if confirm != "RESET":
+            flash(request, "Type RESET to confirm.", "error")
+        else:
+            store.reset_all()
+            flash(request, "Everything was reset.", "ok")
+        return redirect("/admin")
+
+    @app.post("/admin/unlock/{team}")
+    def unlock(request: Request, team: str, _: str = Depends(api_role("admin"))) -> Response:
+        if team not in TEAMS:
+            raise HTTPException(404)
+        store.set_status(team, "draft")
+        flash(request, f"{ROLE_LABELS[team]} can edit again. The merge will need to be re-checked after they "
+                       "resubmit.", "warn")
+        return redirect("/admin")
+
+    # ------------------------------------------------------------- team
+
+    @app.get("/rank")
+    def rank_page(request: Request, role: str = Depends(page_role(*TEAMS))) -> Response:
+        projects = project_map()
+        mine = [p for p in projects.values() if p.ranked_by(role)]
+        items = {p.id: {"id": p.id, "title": p.title, "mentor": p.mentor,
+                        "anchor": p.assigned == "both"} for p in mine}
+        return render(request, "rank.html", team=role, data={"items": items, "team": role})
+
+    @app.get("/api/ranking")
+    def get_ranking(role: str = Depends(api_role(*TEAMS))) -> dict:
+        return ranking_payload(role, project_map())
+
+    @app.put("/api/ranking")
+    def put_ranking(body: TiersIn, role: str = Depends(api_role(*TEAMS))) -> Response:
+        projects = project_map()
+        try:
+            tiers = M.validate_tiers(body.tiers, team_pids(projects, role))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        try:
+            version = store.save_tiers(role, tiers, body.version)
+        except VersionConflict:
+            return JSONResponse({"conflict": True, **ranking_payload(role, projects)}, status_code=409)
+        return JSONResponse({"version": version})
+
+    @app.put("/api/ranking/note")
+    def put_note(body: NoteIn, role: str = Depends(api_role(*TEAMS))) -> dict:
+        if body.pid not in team_pids(project_map(), role):
+            raise HTTPException(400, "Unknown project")
+        if len(body.note) > 5000:
+            raise HTTPException(400, "Note too long")
+        try:
+            store.save_note(role, body.pid, body.note)
+        except VersionConflict:
+            raise HTTPException(409, "Ranking is submitted")
+        return {"ok": True}
+
+    @app.put("/api/project/title")
+    def put_title(body: TitleIn, role: str = Depends(api_role(*TEAMS))) -> dict:
+        """Either team that ranks a project may rename it (one shared title)."""
+        if body.pid not in team_pids(project_map(), role):
+            raise HTTPException(400, "Unknown project")
+        title = " ".join(body.title.split())
+        if not title:
+            raise HTTPException(400, "Title can't be empty")
+        if len(title) > MAX_TITLE:
+            raise HTTPException(400, f"Title must be at most {MAX_TITLE} characters")
+        try:
+            store.set_title(role, body.pid, title)
+        except VersionConflict:
+            raise HTTPException(409, "Ranking is submitted")
+        return {"ok": True, "title": title}
+
+    @app.post("/api/ranking/submit")
+    def submit(body: VersionIn, role: str = Depends(api_role(*TEAMS))) -> Response:
+        projects = project_map()
+        r = store.ranking(role)
+        missing = team_pids(projects, role) - {p for t in r.tiers for p in t}
+        if missing:
+            raise HTTPException(400, f"{len(missing)} project(s) are still unranked")
+        try:
+            store.set_status(role, "submitted", body.version)
+        except VersionConflict:
+            return JSONResponse({"conflict": True, **ranking_payload(role, projects)}, status_code=409)
+        return JSONResponse(ranking_payload(role, projects))
+
+    # ------------------------------------------------------------ merge
+
+    @app.get("/merge")
+    def merge_root(_: str = Depends(page_role("admin"))) -> Response:
+        return redirect("/merge/compare")
+
+    @app.get("/merge/compare")
+    def merge_compare(request: Request, _: str = Depends(page_role("admin"))) -> Response:
+        if r := require_merge_ready(request):
+            return r
+        ctx = merge_ctx()
+        res: M.MergeResult = ctx["result"]
+        disp = M.displacements(ctx["ra"].tiers, ctx["rb"].tiers, res.anchors)
+        n_conf = sum(1 for c in res.consensus.conflicts if c.kind == "conflict")
+        n_tie = sum(1 for c in res.consensus.conflicts if c.kind == "tie_vs_strict")
+        return render(request, "merge_compare.html", step="compare", steps=step_status(ctx), disp=disp,
+                      n_conf=n_conf, n_tie=n_tie, **ctx)
+
+    @app.get("/merge/resolve")
+    def merge_resolve(request: Request, _: str = Depends(page_role("admin"))) -> Response:
+        if r := require_merge_ready(request):
+            return r
+        ctx = merge_ctx()
+        return render(request, "merge_resolve.html", step="resolve", steps=step_status(ctx), **ctx)
+
+    @app.post("/merge/decision")
+    def merge_decision(
+        request: Request, x: str = Form(...), y: str = Form(...), rel: str = Form(...),
+        _: str = Depends(api_role("admin")),
+    ) -> Response:
+        if r := require_merge_ready(request):
+            return r
+        ctx = merge_ctx()
+        res: M.MergeResult = ctx["result"]
+        key = M.pair_key(x, y)
+        if key not in {c.key for c in res.consensus.conflicts}:
+            raise HTTPException(400, "Not a disputed pair")
+        if rel == "clear":
+            store.set_decision(key, None)
+            return redirect("/merge/resolve")
+        if rel not in RELS:
+            raise HTTPException(400, "Bad relation")
+        anchors = res.anchors
+        cycle = M.check_decision(ctx["ra"].tiers, ctx["rb"].tiers, anchors, ctx["ms"].decisions, x, y, rel)
+        if cycle:
+            names = " → ".join(ctx["titles"].get(p, p) for p in cycle)
+            flash(request, f"That choice contradicts earlier decisions (it would create the loop {names}). "
+                           "Undo one of the earlier decisions first if you want this order.", "error")
+            return redirect("/merge/resolve")
+        _key, stored = rel_for_storage(x, y, rel)
+        store.set_decision(key, stored)
+        return redirect("/merge/resolve")
+
+    @app.get("/merge/place")
+    def merge_place(request: Request, _: str = Depends(page_role("admin"))) -> Response:
+        if r := require_merge_ready(request):
+            return r
+        ctx = merge_ctx()
+        res: M.MergeResult = ctx["result"]
+        order = res.consensus.order or []
+        options = {
+            w.pid: [(k, M.describe_key(k, order, ctx["titles"])) for k in range(w.lo, w.hi + 1)]
+            for w in res.windows
+        }
+        manual = [w for w in res.windows if w.auto_key is None]
+        answered = []
+        for key, rel in sorted(ctx["ms"].answers.items()):
+            x, y = M.split_key(key)
+            answered.append({"x": x, "y": y, "rel": rel})
+        return render(request, "merge_place.html", step="place", steps=step_status(ctx), options=options,
+                      manual=manual, answered=answered,
+                      describe=lambda k: M.describe_key(k, order, ctx["titles"]), **ctx)
+
+    @app.post("/merge/placement")
+    def merge_placement(
+        request: Request, pid: str = Form(...), key: str = Form(...), _: str = Depends(api_role("admin"))
+    ) -> Response:
+        if r := require_merge_ready(request):
+            return r
+        res: M.MergeResult = merge_ctx()["result"]
+        windows = {w.pid: w for w in res.windows if w.auto_key is None}
+        if pid not in windows:
+            raise HTTPException(400, "Project does not need manual placement")
+        if key == "clear":
+            store.set_placement(pid, None)
+        else:
+            try:
+                k = int(key)
+            except ValueError:
+                raise HTTPException(400, "Bad key")
+            w = windows[pid]
+            if not w.lo <= k <= w.hi:
+                raise HTTPException(400, "Position out of range")
+            store.set_placement(pid, k)
+        return redirect("/merge/place")
+
+    @app.post("/merge/answer")
+    def merge_answer(
+        request: Request, b: str = Form(...), a: str = Form(...), rel: str = Form(...),
+        _: str = Depends(api_role("admin")),
+    ) -> Response:
+        """rel: relation of project b vs project a ('>' = b ranks higher)."""
+        projects = project_map()
+        if b not in projects or a not in projects or a == b:
+            raise HTTPException(400, "Unknown project")
+        if rel == "clear":
+            store.set_answer(M.pair_key(a, b), None)
+        elif rel in RELS:
+            key, stored = rel_for_storage(b, a, rel)
+            store.set_answer(key, stored)
+        else:
+            raise HTTPException(400, "Bad relation")
+        return redirect("/merge/place")
+
+    @app.post("/merge/answers/clear")
+    def merge_answers_clear(request: Request, _: str = Depends(api_role("admin"))) -> Response:
+        store.clear_answers()
+        flash(request, "All placement answers were cleared.", "ok")
+        return redirect("/merge/place")
+
+    @app.get("/merge/final")
+    def merge_final(request: Request, _: str = Depends(page_role("admin"))) -> Response:
+        if r := require_merge_ready(request):
+            return r
+        ctx = merge_ctx()
+        res: M.MergeResult = ctx["result"]
+        ms = ctx["ms"]
+        stale = ms.final_tiers is not None and ms.final_source_hash != ctx["source_hash"]
+        projects = ctx["projects"]
+        items = {
+            pid: {"id": pid, "title": p.title, "mentor": p.mentor, "assigned": p.assigned,
+                  "rank_a": ctx["ranks_a"].get(pid), "rank_b": ctx["ranks_b"].get(pid),
+                  "note_a": ctx["ra"].notes.get(pid, ""), "note_b": ctx["rb"].notes.get(pid, "")}
+            for pid, p in projects.items()
+        }
+        return render(request, "merge_final.html", step="final", steps=step_status(ctx), stale=stale,
+                      data={"items": items}, **ctx)
+
+    @app.post("/merge/final/generate")
+    def merge_final_generate(request: Request, _: str = Depends(api_role("admin"))) -> Response:
+        if r := require_merge_ready(request):
+            return r
+        ctx = merge_ctx()
+        res: M.MergeResult = ctx["result"]
+        if res.proposal is None:
+            flash(request, "Finish resolving conflicts and placements first.", "error")
+            return redirect(f"/merge/{res.stage}")
+        store.save_final(res.proposal, ctx["source_hash"], None)
+        flash(request, "Final list generated from the merge. You can now fine-tune it by dragging.", "ok")
+        return redirect("/merge/final")
+
+    @app.get("/api/final")
+    def get_final(_: str = Depends(api_role("admin"))) -> dict:
+        ctx = merge_ctx()
+        ms = ctx["ms"]
+        final = ms.final_tiers or []
+        return {"tiers": final, "version": ms.final_version, "violations": violations_json(final, ctx)}
+
+    @app.put("/api/final")
+    def put_final(body: TiersIn, _: str = Depends(api_role("admin"))) -> Response:
+        ctx = merge_ctx()
+        if ctx["ms"].final_tiers is None:
+            raise HTTPException(400, "Generate the final list first")
+        all_pids = set(ctx["projects"])
+        try:
+            tiers = M.validate_tiers(body.tiers, all_pids)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        if {p for t in tiers for p in t} != all_pids:
+            raise HTTPException(400, "Final list must contain every project exactly once")
+        try:
+            version = store.save_final(tiers, None, body.version)
+        except VersionConflict:
+            ms = store.merge_state()
+            final = ms.final_tiers or []
+            return JSONResponse({"conflict": True, "tiers": final, "version": ms.final_version,
+                                 "violations": violations_json(final, ctx)}, status_code=409)
+        return JSONResponse({"version": version, "violations": violations_json(tiers, ctx)})
+
+    # ----------------------------------------------------------- export
+
+    @app.get("/export/final.csv")
+    def export_csv(_: str = Depends(api_role("admin"))) -> Response:
+        ctx = merge_ctx()
+        final = ctx["ms"].final_tiers
+        if not final:
+            raise HTTPException(400, "No final list yet")
+        text = export_final(final, ctx["projects"], ctx["ra"].tiers, ctx["rb"].tiers,
+                            ctx["ra"].notes, ctx["rb"].notes)
+        return Response(text, media_type="text/csv",
+                        headers={"Content-Disposition": 'attachment; filename="final-ranking.csv"'})
+
+    @app.get("/export/snapshot.json")
+    def export_snapshot(_: str = Depends(api_role("admin"))) -> Response:
+        ctx = merge_ctx()
+        snap = {
+            "projects": [asdict(p) for p in ctx["projects"].values()],
+            "team_a": asdict(ctx["ra"]),
+            "team_b": asdict(ctx["rb"]),
+            "merge": asdict(ctx["ms"]),
+        }
+        return Response(json.dumps(snap, indent=2), media_type="application/json",
+                        headers={"Content-Disposition": 'attachment; filename="stackrank-snapshot.json"'})
+
+    return app
+
+
+def app_factory() -> FastAPI:
+    # Load .env from the working directory; real environment variables win.
+    load_dotenv(Path.cwd() / ".env", override=False)
+    return create_app()
