@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import merge as M
@@ -52,6 +52,18 @@ MAX_TITLE = 200
 
 class VersionIn(BaseModel):
     version: int
+
+
+class BreakIn(BaseModel):
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,40}$")
+    label: str = Field(max_length=500)
+    after: int = Field(ge=0)
+
+
+class FinalIn(BaseModel):
+    tiers: list[list[str]]
+    version: int
+    breaks: list[BreakIn] = Field(default_factory=list, max_length=200)
 
 
 class LayoutIn(BaseModel):
@@ -487,10 +499,11 @@ def create_app(
         ctx = merge_ctx()
         ms = ctx["ms"]
         final = ms.final_tiers or []
-        return {"tiers": final, "version": ms.final_version, "violations": violations_json(final, ctx)}
+        return {"tiers": final, "breaks": ms.final_breaks, "version": ms.final_version,
+                "violations": violations_json(final, ctx)}
 
     @app.put("/api/final")
-    def put_final(body: TiersIn, _: str = Depends(api_role("admin"))) -> Response:
+    def put_final(body: FinalIn, _: str = Depends(api_role("admin"))) -> Response:
         ctx = merge_ctx()
         if ctx["ms"].final_tiers is None:
             raise HTTPException(400, "Generate the final list first")
@@ -501,14 +514,19 @@ def create_app(
             raise HTTPException(400, str(e))
         if {p for t in tiers for p in t} != all_pids:
             raise HTTPException(400, "Final list must contain every project exactly once")
+        ids = [b.id for b in body.breaks]
+        if len(set(ids)) != len(ids):
+            raise HTTPException(400, "Duplicate line id")
+        breaks = [{"id": b.id, "label": b.label.strip(), "after": min(b.after, len(tiers))} for b in body.breaks]
         try:
-            version = store.save_final(tiers, None, body.version)
+            version = store.save_final(tiers, None, body.version, breaks)
         except VersionConflict:
             ms = store.merge_state()
             final = ms.final_tiers or []
-            return JSONResponse({"conflict": True, "tiers": final, "version": ms.final_version,
-                                 "violations": violations_json(final, ctx)}, status_code=409)
-        return JSONResponse({"version": version, "violations": violations_json(tiers, ctx)})
+            return JSONResponse({"conflict": True, "tiers": final, "breaks": ms.final_breaks,
+                                 "version": ms.final_version, "violations": violations_json(final, ctx)},
+                                status_code=409)
+        return JSONResponse({"version": version, "breaks": breaks, "violations": violations_json(tiers, ctx)})
 
     # ----------------------------------------------------------- export
 
@@ -519,7 +537,7 @@ def create_app(
         if not final:
             raise HTTPException(400, "No final list yet")
         text = export_final(final, ctx["projects"], ctx["ra"].tiers, ctx["rb"].tiers,
-                            ctx["ra"].notes, ctx["rb"].notes)
+                            ctx["ra"].notes, ctx["rb"].notes, ctx["ms"].final_breaks)
         return Response(text, media_type="text/csv",
                         headers={"Content-Disposition": 'attachment; filename="final-ranking.csv"'})
 

@@ -90,18 +90,29 @@ def export_final(
     b: list[list[str]],
     notes_a: dict[str, str],
     notes_b: dict[str, str],
+    breaks: list[dict] | None = None,
 ) -> str:
+    """One row per project. 'section' is the comment of the nearest divider line
+    above the project (empty if none)."""
     rf, ra, rb = competition_ranks(final), competition_ranks(a), competition_ranks(b)
+    section_at: list[str] = []
+    ordered = sorted(enumerate(breaks or []), key=lambda ib: (ib[1]["after"], ib[0]))
+    current, k = "", 0
+    for i in range(len(final)):
+        while k < len(ordered) and ordered[k][1]["after"] <= i:
+            current = ordered[k][1]["label"]
+            k += 1
+        section_at.append(current)
     source = {"A": "Team A only", "B": "Team B only", "both": "Both (anchor)"}
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["final_rank", "title", "student_andrew_id", "mentor_name", "team_a_rank", "team_b_rank",
+    w.writerow(["final_rank", "section", "title", "student_andrew_id", "mentor_name", "team_a_rank", "team_b_rank",
                 "source", "notes_a", "notes_b"])
-    for tier in final:
+    for i, tier in enumerate(final):
         for pid in tier:
             p = projects[pid]
             w.writerow([_cell(v) for v in
-                [rf[pid], p.title, p.andrew_id, p.mentor, ra.get(pid, ""), rb.get(pid, ""),
+                [rf[pid], section_at[i], p.title, p.andrew_id, p.mentor, ra.get(pid, ""), rb.get(pid, ""),
                  source[p.assigned], notes_a.get(pid, ""), notes_b.get(pid, "")]
             ])
     return buf.getvalue()

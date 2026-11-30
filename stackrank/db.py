@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS merge_state (
     layout_json TEXT,              -- step-3 board: {"tiers", "unplaced", "basis"}
     layout_version INTEGER NOT NULL DEFAULT 0,
     final_tiers_json TEXT,
+    final_breaks_json TEXT NOT NULL DEFAULT '[]',  -- [{"id", "label", "after"}]
     final_source_hash TEXT,
     final_version INTEGER NOT NULL DEFAULT 0
 );
@@ -70,6 +71,7 @@ class MergeState:
     layout: dict | None  # {"tiers", "unplaced", "basis"} or None (use the default board)
     layout_version: int
     final_tiers: list[list[str]] | None
+    final_breaks: list[dict]  # divider lines: {"id", "label", "after": number of ranks above}
     final_source_hash: str | None
     final_version: int
 
@@ -93,6 +95,8 @@ class Store:
             if "mentor" not in cols:  # database created by an older version
                 conn.execute("ALTER TABLE projects ADD COLUMN mentor TEXT NOT NULL DEFAULT ''")
             mcols = {r[1] for r in conn.execute("PRAGMA table_info(merge_state)")}
+            if "final_breaks_json" not in mcols:
+                conn.execute("ALTER TABLE merge_state ADD COLUMN final_breaks_json TEXT NOT NULL DEFAULT '[]'")
             if "layout_json" not in mcols:
                 conn.execute("ALTER TABLE merge_state ADD COLUMN layout_json TEXT")
                 conn.execute("ALTER TABLE merge_state ADD COLUMN layout_version INTEGER NOT NULL DEFAULT 0")
@@ -220,6 +224,7 @@ class Store:
             layout=json.loads(r["layout_json"]) if r["layout_json"] else None,
             layout_version=r["layout_version"],
             final_tiers=json.loads(r["final_tiers_json"]) if r["final_tiers_json"] else None,
+            final_breaks=json.loads(r["final_breaks_json"] or "[]"),
             final_source_hash=r["final_source_hash"],
             final_version=r["final_version"],
         )
@@ -252,21 +257,28 @@ class Store:
         with self.tx() as c:
             c.execute("UPDATE merge_state SET layout_json=NULL, layout_version=layout_version+1 WHERE id=1")
 
-    def save_final(self, tiers: list[list[str]], source_hash: str | None, version: int | None) -> int:
-        """Store the final list. version=None forces (used by 'generate')."""
+    def save_final(
+        self,
+        tiers: list[list[str]],
+        source_hash: str | None,
+        version: int | None,
+        breaks: list[dict] | None = None,
+    ) -> int:
+        """Store the final list. version=None forces (used by 'generate').
+        breaks=None keeps the existing divider lines (clamped to the new length)."""
         with self.tx() as c:
-            if source_hash is None:
-                sql = "UPDATE merge_state SET final_tiers_json=?, final_version=final_version+1 WHERE id=1"
-                params: tuple = (json.dumps(tiers),)
-            else:
-                sql = (
-                    "UPDATE merge_state SET final_tiers_json=?, final_source_hash=?, "
-                    "final_version=final_version+1 WHERE id=1"
-                )
-                params = (json.dumps(tiers), source_hash)
+            if breaks is None:
+                old = json.loads(c.execute("SELECT final_breaks_json FROM merge_state WHERE id=1").fetchone()[0])
+                breaks = [{**b, "after": min(int(b["after"]), len(tiers))} for b in old]
+            sets = ["final_tiers_json=?", "final_breaks_json=?", "final_version=final_version+1"]
+            params: list = [json.dumps(tiers), json.dumps(breaks)]
+            if source_hash is not None:
+                sets.append("final_source_hash=?")
+                params.append(source_hash)
+            sql = f"UPDATE merge_state SET {', '.join(sets)} WHERE id=1"
             if version is not None:
                 sql += " AND final_version=?"
-                params = params + (version,)
+                params.append(version)
             cur = c.execute(sql, params)
             if cur.rowcount == 0:
                 raise VersionConflict()

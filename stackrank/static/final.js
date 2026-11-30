@@ -8,6 +8,7 @@ const undoBtn = document.getElementById("undo-btn");
 
 let version = 0;
 let tiers = [];
+let breaks = [];
 let violating = new Set();
 const history = [];
 let inflight = false;
@@ -38,10 +39,12 @@ function card(pid) {
 const board = new TierBoard({
   root: document.getElementById("board"),
   renderCard: card,
-  onChange: (next) => {
-    history.push(tiers);
+  breaks: true,
+  onChange: (nextTiers, _unranked, nextBreaks) => {
+    history.push({ tiers, breaks });
     undoBtn.disabled = false;
-    tiers = next;
+    tiers = nextTiers;
+    breaks = nextBreaks;
     save();
   },
 });
@@ -99,13 +102,13 @@ function highlight(pids) {
 }
 
 function save() {
-  pending = tiers;
+  pending = { tiers, breaks };
   if (!inflight) flush();
 }
 
 async function flush() {
   if (!pending) return;
-  const body = { tiers: pending, version };
+  const body = { ...pending, version };
   pending = null;
   inflight = true;
   statusEl.textContent = "Saving…";
@@ -114,7 +117,9 @@ async function flush() {
   if (res.ok) {
     version = res.data.version;
     renderViolations(res.data.violations);
-    board.render();
+    // Update outlines in place: a full re-render would replace a line's comment
+    // box while it's being typed into.
+    document.querySelectorAll("#board .card").forEach((c) => c.classList.toggle("violating", violating.has(c.dataset.pid)));
     if (pending) return flush();
     statusEl.textContent = "All changes saved";
   } else if (res.status === 409) {
@@ -132,16 +137,17 @@ async function flush() {
 function load(d) {
   version = d.version;
   tiers = d.tiers;
+  breaks = d.breaks || [];
   renderViolations(d.violations);
-  board.setState(tiers);
+  board.setState(tiers, [], breaks);
   statusEl.textContent = "All changes saved";
 }
 
 undoBtn.addEventListener("click", () => {
   if (!history.length) return;
-  tiers = history.pop();
+  ({ tiers, breaks } = history.pop());
   undoBtn.disabled = history.length === 0;
-  board.setState(tiers);
+  board.setState(tiers, [], breaks);
   save();
 });
 

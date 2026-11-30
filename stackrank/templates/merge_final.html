@@ -37,7 +37,7 @@
     <button id="undo-btn" disabled>Undo</button>
     {% if not stale and result.proposal %}
     <form method="post" action="/merge/final/generate" class="inline"
-          onsubmit="return confirm('Throw away manual edits and regenerate from the merge?')"><button>Reset to merged</button></form>
+          onsubmit="return confirm('Throw away manual edits and regenerate from the merge? Your lines and comments are kept.')"><button>Reset to merged</button></form>
     {% endif %}
     <span class="status" id="save-status"></span>
   </div>
@@ -48,6 +48,8 @@
         <span class="pill a">A #n</span> / <span class="pill b">B #n</span> are each team's original rank.
         The colour stripe shows who ranked it: <span style="color:var(--a)">■</span> Team A only,
         <span style="color:var(--b)">■</span> Team B only, <span style="color:var(--anchor)">■</span> both.
+        Click a small <b>+</b> between ranks to add a horizontal line with a comment there, e.g. a grade cutoff.
+        Drag a line by its ⋮⋮ handle; click its text to edit.
       </p>
       <div id="board" class="board"></div>
     </div>

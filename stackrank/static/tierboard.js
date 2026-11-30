@@ -24,7 +24,10 @@ export class TierBoard {
     isLocked = () => false,
     onDragStart = () => {},
     onDragEnd = () => {},
+    breaks = false, // enable divider rows ({id, label, after}) between ranks
   }) {
+    this.breaksEnabled = breaks;
+    this.breaks = [];
     this.onDragStart = onDragStart;
     this.onDragEnd = onDragEnd;
     // isLocked(pid): locked cards can't be dragged, and rows holding them can't be
@@ -41,10 +44,70 @@ export class TierBoard {
     this.dragging = false;
   }
 
-  setState(tiers, unranked = []) {
+  setState(tiers, unranked = [], breaks = []) {
     this.tiers = tiers.map((t) => [...t]);
     this.unranked = [...unranked];
+    this.breaks = breaks.map((b) => ({ ...b, after: Math.max(0, Math.min(b.after, this.tiers.length)) }));
     this.render();
+  }
+
+  // Divider rows -----------------------------------------------------------
+
+  addBreak(after, label = "") {
+    const id = "b" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+    // Insert after any existing dividers at the same position.
+    let idx = this.breaks.length;
+    for (let i = this.breaks.length - 1; i >= 0; i--) if (this.breaks[i].after > after) idx = i;
+    this.breaks.splice(idx, 0, { id, label, after });
+    this.render();
+    this._emit();
+    const input = this.root.querySelector(`.break-row[data-bid="${id}"] .break-label`);
+    if (input) {
+      input.scrollIntoView({ block: "center", behavior: "smooth" });
+      input.focus();
+    }
+  }
+
+  _emit() {
+    this.onChange(this.tiers, this.unranked, this.breaks.map((b) => ({ ...b })));
+  }
+
+  _breakRow(b) {
+    const row = document.createElement("div");
+    row.className = "break-row";
+    row.dataset.bid = b.id;
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "break-label";
+    input.value = b.label;
+    input.maxLength = 500;
+    input.placeholder = "Comment for this line (e.g. A / B cutoff)";
+    input.readOnly = this.readOnly;
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") input.blur();
+    });
+    input.addEventListener("change", () => {
+      b.label = input.value;
+      this._emit();
+    });
+    row.innerHTML = this.readOnly ? "" : '<span class="break-handle" title="Drag to move this line">⋮⋮</span>';
+    row.appendChild(document.createElement("span")).className = "break-line";
+    row.appendChild(input);
+    row.appendChild(document.createElement("span")).className = "break-line";
+    if (!this.readOnly) {
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "break-del";
+      del.title = "Remove this line";
+      del.textContent = "×";
+      del.addEventListener("click", () => {
+        this.breaks = this.breaks.filter((x) => x.id !== b.id);
+        this.render();
+        this._emit();
+      });
+      row.appendChild(del);
+    }
+    return row;
   }
 
   setReadOnly(ro) {
@@ -59,10 +122,21 @@ export class TierBoard {
     return el;
   }
 
-  _gap() {
+  _gap(pos = null) {
     const g = document.createElement("div");
     g.className = "gap";
     g.appendChild(this._list([]));
+    // Tiny "+" to add a divider line here, unless one already sits at this position.
+    if (this.breaksEnabled && !this.readOnly && pos !== null && !this.breaks.some((b) => b.after === pos)) {
+      const add = document.createElement("button");
+      add.type = "button";
+      add.className = "gap-add";
+      add.title = "Add a line with a comment here";
+      add.setAttribute("aria-label", "Add a line here");
+      add.textContent = "+";
+      add.addEventListener("click", () => this.addBreak(pos));
+      g.appendChild(add);
+    }
     return g;
   }
 
@@ -72,8 +146,16 @@ export class TierBoard {
     this.root.innerHTML = "";
     this.root.classList.toggle("readonly", this.readOnly);
     const ranks = competitionRanks(this.tiers);
-    if (!this.readOnly) this.root.appendChild(this._gap());
+    if (!this.readOnly) this.root.appendChild(this._gap(0));
+    const breaksAt = (k) => (this.breaksEnabled ? this.breaks.filter((b) => b.after === k) : []);
+    const emitBreaks = (k) => {
+      for (const b of breaksAt(k)) {
+        this.root.appendChild(this._breakRow(b));
+        if (!this.readOnly) this.root.appendChild(this._gap(k));
+      }
+    };
     this.tiers.forEach((tier, i) => {
+      emitBreaks(i);
       const row = document.createElement("div");
       row.className = "tier" + (tier.some((p) => this.isLocked(p)) ? " locked-row" : "");
       const head = document.createElement("div");
@@ -84,8 +166,9 @@ export class TierBoard {
       row.appendChild(head);
       row.appendChild(this._list(tier));
       this.root.appendChild(row);
-      if (!this.readOnly) this.root.appendChild(this._gap());
+      if (!this.readOnly) this.root.appendChild(this._gap(i + 1));
     });
+    emitBreaks(this.tiers.length);
     if (this.tiers.length === 0 && this.readOnly) {
       this.root.innerHTML = '<p class="muted">Nothing ranked.</p>';
     }
@@ -114,8 +197,10 @@ export class TierBoard {
     }
     this.sortables.push(
       Sortable.create(this.root, {
-        handle: ".tier-head",
-        draggable: ".tier:not(.locked-row)",
+        handle: ".tier-head, .break-handle",
+        draggable: ".tier:not(.locked-row), .break-row",
+        filter: "button, input",
+        preventOnFilter: false,
         animation: 120,
         forceFallback: true,
         fallbackTolerance: 3,
@@ -135,22 +220,31 @@ export class TierBoard {
     this.root.classList.remove("dragging");
     const read = (el) => [...el.querySelectorAll(".card")].map((c) => c.dataset.pid);
     const tiers = [];
+    const byId = new Map(this.breaks.map((b) => [b.id, b]));
+    const breaks = [];
     for (const row of this.root.children) {
+      if (row.classList.contains("break-row")) {
+        const b = byId.get(row.dataset.bid);
+        if (b) breaks.push({ ...b, after: tiers.length });
+        continue;
+      }
       const pids = read(row);
       if (pids.length) tiers.push(pids);
     }
     const unranked = this.tray ? read(this.tray) : [];
     const changed =
       JSON.stringify(tiers) !== JSON.stringify(this.tiers) ||
-      JSON.stringify(unranked) !== JSON.stringify(this.unranked);
+      JSON.stringify(unranked) !== JSON.stringify(this.unranked) ||
+      JSON.stringify(breaks) !== JSON.stringify(this.breaks);
     // Re-render after Sortable finishes its own DOM cleanup.
     setTimeout(() => {
       this.dragging = false;
       this.tiers = tiers;
       this.unranked = unranked;
+      this.breaks = breaks;
       this.render();
       this.onDragEnd();
-      if (changed) this.onChange(tiers, unranked);
+      if (changed) this.onChange(tiers, unranked, breaks.map((b) => ({ ...b })));
     }, 0);
   }
 }

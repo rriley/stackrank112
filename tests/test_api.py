@@ -170,7 +170,7 @@ def test_full_flow(app):
     out = admin.get("/export/final.csv")
     rows = list(csv.DictReader(io.StringIO(out.text)))
     assert len(rows) == 20
-    assert list(rows[0])[:4] == ["final_rank", "title", "student_andrew_id", "mentor_name"]
+    assert list(rows[0])[:5] == ["final_rank", "section", "title", "student_andrew_id", "mentor_name"]
     p02 = next(r for r in rows if r["student_andrew_id"] == "p02")
     assert p02["title"] == "Recipe Recommender" and p02["mentor_name"]
     assert p02["notes_a"] == "great demo" and p02["source"] == "Both (anchor)"
@@ -249,3 +249,48 @@ def test_teams_can_edit_titles(app):
     # The admin pages show the new titles.
     assert "Campus Bike Share v2" in admin.get("/admin").text
     assert "Accessible Campus Map" in admin.get("/admin").text
+
+
+def test_final_list_divider_lines(app):
+    admin = login(app, "admin")
+    upload(admin, "title,student_andrew_id,mentor_name,assigned\n"
+                  "X,x,M,both\nY,y,M,both\nZ,z,M,both\nW,w,M,A\n")
+    a, b = login(app, "A"), login(app, "B")
+    va = save(a, [["x"], ["y"], ["w"], ["z"]])
+    a.post("/api/ranking/submit", json={"version": va})
+    vb = save(b, [["x"], ["y"], ["z"]])
+    b.post("/api/ranking/submit", json={"version": vb})
+    admin.post("/merge/final/generate")
+    final = admin.get("/api/final").json()
+    assert final["tiers"] == [["x"], ["y"], ["w"], ["z"]] and final["breaks"] == []
+
+    def put(breaks, version, tiers=final["tiers"]):
+        return admin.put("/api/final", json={"tiers": tiers, "version": version, "breaks": breaks})
+
+    lines = [{"id": "b1", "label": " A / B cutoff ", "after": 1}, {"id": "b2", "label": "B / C", "after": 3},
+             {"id": "b3", "label": "", "after": 99}]
+    r = put(lines, final["version"])
+    assert r.status_code == 200, r.text
+    saved = r.json()["breaks"]
+    assert saved == [{"id": "b1", "label": "A / B cutoff", "after": 1}, {"id": "b2", "label": "B / C", "after": 3},
+                     {"id": "b3", "label": "", "after": 4}]  # trimmed, clamped
+    v = r.json()["version"]
+    assert admin.get("/api/final").json()["breaks"] == saved
+
+    # Validation: bad ids, duplicate ids, negative positions, long labels.
+    assert put([{"id": "bad id!", "label": "", "after": 0}], v).status_code == 422
+    assert put([{"id": "d", "label": "", "after": 0}] * 2, v).status_code == 400
+    assert put([{"id": "d", "label": "", "after": -1}], v).status_code == 422
+    assert put([{"id": "d", "label": "x" * 501, "after": 0}], v).status_code == 422
+    # Stale version -> 409 with the current lines.
+    stale = put([], v - 1)
+    assert stale.status_code == 409 and stale.json()["breaks"] == saved
+
+    # CSV: 'section' is the comment of the nearest line above each project.
+    rows = list(csv.DictReader(io.StringIO(admin.get("/export/final.csv").text)))
+    assert [(r["student_andrew_id"], r["section"]) for r in rows] == [
+        ("x", ""), ("y", "A / B cutoff"), ("w", "A / B cutoff"), ("z", "B / C")]
+
+    # Regenerating from the merge keeps the lines.
+    admin.post("/merge/final/generate")
+    assert admin.get("/api/final").json()["breaks"] == saved
