@@ -15,7 +15,18 @@ export function competitionRanks(tiers) {
 }
 
 export class TierBoard {
-  constructor({ root, tray = null, renderCard, onChange, readOnly = false, isLocked = () => false }) {
+  constructor({
+    root,
+    tray = null,
+    renderCard,
+    onChange,
+    readOnly = false,
+    isLocked = () => false,
+    onDragStart = () => {},
+    onDragEnd = () => {},
+  }) {
+    this.onDragStart = onDragStart;
+    this.onDragEnd = onDragEnd;
     // isLocked(pid): locked cards can't be dragged, and rows holding them can't be
     // moved, but other cards can still be dropped onto those rows (tying with them).
     this.isLocked = isLocked;
@@ -96,7 +107,7 @@ export class TierBoard {
           emptyInsertThreshold: 12,
           filter: "button, a, .locked",
           preventOnFilter: false,
-          onStart: () => this._start(),
+          onStart: (evt) => this._start(evt.item && evt.item.dataset.pid),
           onEnd: () => this._end(),
         })
       );
@@ -114,8 +125,9 @@ export class TierBoard {
     );
   }
 
-  _start() {
+  _start(pid) {
     this.dragging = true;
+    if (pid) this.onDragStart(pid);
     this.root.classList.add("dragging");
   }
 
@@ -137,6 +149,7 @@ export class TierBoard {
       this.tiers = tiers;
       this.unranked = unranked;
       this.render();
+      this.onDragEnd();
       if (changed) this.onChange(tiers, unranked);
     }, 0);
   }

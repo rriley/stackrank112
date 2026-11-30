@@ -415,7 +415,8 @@ def create_app(
                 "tied": w.tied[0] if w and w.tied else None,
                 "displaced": bool(w and w.auto_key is None),
             }
-        data = {"items": items, **layout_payload(ctx)}
+        data = {"items": items, "team_tiers": {"A": ctx["ra"].tiers, "B": ctx["rb"].tiers},
+                **layout_payload(ctx)}
         return render(request, "merge_place.html", step="place", steps=step_status(ctx), data=data, **ctx)
 
     @app.get("/api/placement")

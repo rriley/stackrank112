@@ -17,6 +17,97 @@ let inflight = false;
 let pending = null;
 
 const T = (pid) => (pid && items[pid] ? items[pid].title : "");
+const TEAM_TIERS = DATA.team_tiers;
+const isAnchor = (pid) => items[pid].assigned === "both";
+
+// ---- where a single-team project sat in its own team's list
+
+function teamPosition(pid) {
+  const team = items[pid].assigned;
+  const tiers = TEAM_TIERS[team] || [];
+  const i = tiers.findIndex((t) => t.includes(pid));
+  return { team, tiers, i };
+}
+
+function nearestAnchorTier(tiers, from, step) {
+  for (let j = from + step; j >= 0 && j < tiers.length; j += step) if (tiers[j].some(isAnchor)) return j;
+  return null;
+}
+
+function contextBlock(pid) {
+  const { team, tiers, i } = teamPosition(pid);
+  if (i < 0) return null;
+  const ranks = [];
+  let seen = 0;
+  for (const t of tiers) {
+    ranks.push(seen + 1);
+    seen += t.length;
+  }
+  const lo = nearestAnchorTier(tiers, i, -1) ?? 0;
+  const hi = nearestAnchorTier(tiers, i, 1) ?? tiers.length - 1;
+  // Show the bounding shared projects and up to two rows either side of the project.
+  const rows = [];
+  if (i - lo > 3) rows.push(lo, { more: i - 2 - lo - 1 }, i - 2, i - 1);
+  else for (let j = lo; j < i; j++) rows.push(j);
+  rows.push(i);
+  if (hi - i > 3) rows.push(i + 1, i + 2, { more: hi - (i + 2) - 1 }, hi);
+  else for (let j = i + 1; j <= hi; j++) rows.push(j);
+
+  const box = el("div", { class: "ctx" },
+    el("div", { class: "ctx-title" }, `In Team ${team}'s list`,
+      el("button", { class: "link small", type: "button", style: "float:right; text-transform:none",
+        onclick: (e) => { e.stopPropagation(); mark(pid, true); } }, "show on board")));
+  for (const r of rows) {
+    if (typeof r === "object") {
+      box.appendChild(el("div", { class: "ctx-row more" }, el("span", { class: "rk" }, ""), `… ${r.more} more`));
+      continue;
+    }
+    const names = tiers[r].map((p) => (isAnchor(p) ? `🔒 ${T(p)}` : T(p))).join(" = ");
+    box.appendChild(el("div", { class: "ctx-row" + (r === i ? " me" : "") }, el("span", { class: "rk" }, `#${ranks[r]}`), names));
+  }
+  return box;
+}
+
+// ---- mark an unplaced project's old neighbours on the board
+
+let marked = null;
+let sticky = false; // set by "show on board": survives leaving the tray
+function mark(pid, scroll = false) {
+  clearMarks();
+  sticky = scroll;
+  const { team, tiers, i } = teamPosition(pid);
+  if (i < 0) return;
+  const me = T(pid);
+  const labels = new Map();
+  const add = (pids, text) => pids.forEach((p) => p !== pid && !labels.has(p) && labels.set(p, text));
+  add(tiers[i], `Team ${team} tied ${me} with this`);
+  if (i > 0) add(tiers[i - 1], `▼ Team ${team} put ${me} just below this`);
+  if (i < tiers.length - 1) add(tiers[i + 1], `▲ Team ${team} put ${me} just above this`);
+  const up = nearestAnchorTier(tiers, i, -1);
+  const down = nearestAnchorTier(tiers, i, 1);
+  if (up !== null) add(tiers[up], `▼ Team ${team} put ${me} below this`);
+  if (down !== null) add(tiers[down], `▲ Team ${team} put ${me} above this`);
+  let first = null;
+  for (const [p, text] of labels) {
+    const c = document.querySelector(`#board .card[data-pid="${CSS.escape(p)}"]`);
+    if (!c) continue;
+    c.classList.add("ctx-mark");
+    c.dataset.ctx = text;
+    first = first || c;
+  }
+  marked = pid;
+  if (scroll && first) first.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+function clearMarks() {
+  document.querySelectorAll("#board .card.ctx-mark").forEach((c) => {
+    c.classList.remove("ctx-mark");
+    delete c.dataset.ctx;
+  });
+  marked = null;
+  sticky = false;
+}
+
 function hint(it) {
   if (it.assigned === "both") return null;
   const team = `Team ${it.assigned}`;
@@ -50,7 +141,8 @@ function card(pid) {
       it.rank_b ? el("span", { class: "pill b" }, `B #${it.rank_b}`) : null,
       notes && !it.locked ? el("span", { class: "small muted", title: notes }, "📝") : null
     ),
-    hint(it) ? el("div", { class: "hint" }, hint(it)) : null
+    hint(it) ? el("div", { class: "hint" }, hint(it)) : null,
+    it.assigned !== "both" ? contextBlock(pid) : null
   );
 }
 
@@ -59,6 +151,10 @@ const board = new TierBoard({
   tray: document.getElementById("tray"),
   renderCard: card,
   isLocked: (pid) => items[pid].locked,
+  onDragStart: (pid) => {
+    if (state.unplaced.includes(pid)) mark(pid);
+  },
+  onDragEnd: () => clearMarks(),
   onChange: (tiers, unplaced) => {
     history.push({ tiers: state.tiers, unplaced: state.unplaced });
     undoBtn.disabled = false;
@@ -219,6 +315,18 @@ continueBtn.addEventListener("click", (e) => {
     e.preventDefault();
     toast("Drag every project out of the Unplaced tray first.");
   }
+});
+
+const trayEl = document.getElementById("tray");
+trayEl.addEventListener("mouseover", (e) => {
+  const c = e.target.closest(".card");
+  if (c && !board.dragging && marked !== c.dataset.pid) mark(c.dataset.pid);
+});
+trayEl.addEventListener("mouseleave", () => {
+  if (!board.dragging && !sticky) clearMarks();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") clearMarks();
 });
 
 apply(DATA);

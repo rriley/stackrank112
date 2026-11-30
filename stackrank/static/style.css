@@ -180,4 +180,23 @@ form.inline { display: inline; }
 .side-list li { padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 0.85rem; border: 1px solid var(--line); margin-bottom: 6px; background: #fff; }
 .side-list li:hover { border-color: var(--accent); }
 #tray-wrap.done { display: none; }
+.place-layout { display: grid; grid-template-columns: 400px 1fr; gap: 16px; align-items: start; }
+.place-layout .side { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; }
+.place-layout .tray .tier-items { flex-direction: column; flex-wrap: nowrap; }
+.place-layout .tray .card { max-width: none; width: 100%; }
+.card .ctx { display: none; }
+.tray .card .hint { display: none; }
+.tray .card .ctx { display: block; margin-top: 6px; border-top: 1px solid var(--line); padding-top: 4px; }
+.sortable-fallback .ctx, .sortable-ghost .ctx { display: none !important; }
+.ctx-title { font-size: 0.72rem; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; }
+.ctx-row { display: flex; gap: 6px; font-size: 0.8rem; line-height: 1.35; padding: 1px 4px; border-radius: 4px; }
+.ctx-row .rk { color: var(--muted); width: 26px; text-align: right; flex: none; }
+.ctx-row.me { background: var(--accent-soft); font-weight: 700; }
+.ctx-row.more { color: var(--muted); font-style: italic; }
+.card.ctx-mark { box-shadow: 0 0 0 3px var(--accent); }
+.card.ctx-mark::after {
+  content: attr(data-ctx); display: block; margin-top: 4px; font-size: 0.72rem; font-weight: 600;
+  color: var(--accent); white-space: normal;
+}
+@media (max-width: 900px) { .place-layout { grid-template-columns: 1fr; } .place-layout .side { position: static; max-height: none; } }
 .btn.disabled { opacity: 0.5; }

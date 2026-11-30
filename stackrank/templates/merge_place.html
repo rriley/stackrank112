@@ -16,7 +16,7 @@
     Shared projects (🔒) are locked in the order from step 2. Each single-team project starts in the spot its team implied.
     Drag projects to adjust: drop one <b>onto</b> a row to tie it, or <b>between</b> rows to give it its own rank.
     Where both teams have projects in the same gap, the starting order is a guess based on each project's relative position
-    in its own team's list, so check those spots (listed on the right).
+    in its own team's list, so check those spots (listed on the left, under the tray).
   </div>
 
   <div class="toolbar">
@@ -29,20 +29,14 @@
     <span class="status" id="save-status"></span>
   </div>
 
-  <div class="final-layout">
-    <div>
+  <div class="place-layout">
+    <aside class="side">
       <div id="tray-wrap" class="panel">
         <b>Unplaced (<span id="unplaced-count">0</span>)</b>
-        <span class="small muted">Your step-2 decisions reversed the shared projects these were ranked between. Drag each one onto the board.</span>
-        <div id="tray" class="tray" style="margin-top:6px"></div>
+        <p class="small muted" style="margin:2px 0 6px">Your step-2 decisions reversed the shared projects these were ranked between.
+          Each card shows where it sat in its team's list. Hover over or drag a card to mark its old neighbours on the board, then drop it there.</p>
+        <div id="tray" class="tray"></div>
       </div>
-      <p class="small muted" style="margin-top:0">
-        Stripe: <span style="color:var(--a)">■</span> Team A only, <span style="color:var(--b)">■</span> Team B only,
-        <span style="color:var(--anchor)">■</span> both teams. <span class="pill a">A #n</span> / <span class="pill b">B #n</span> are each team's original rank.
-      </p>
-      <div id="board" class="board"></div>
-    </div>
-    <aside>
       <div class="panel">
         <b>Check these spots</b>
         <div id="mixed"></div>
@@ -51,6 +45,13 @@
         <div id="flags"></div>
       </div>
     </aside>
+    <div>
+      <p class="small muted" style="margin-top:0">
+        Stripe: <span style="color:var(--a)">■</span> Team A only, <span style="color:var(--b)">■</span> Team B only,
+        <span style="color:var(--anchor)">■</span> both teams. <span class="pill a">A #n</span> / <span class="pill b">B #n</span> are each team's original rank.
+      </p>
+      <div id="board" class="board"></div>
+    </div>
   </div>
   <script type="application/json" id="data">{{ data|tojson }}</script>
 {% endif %}
