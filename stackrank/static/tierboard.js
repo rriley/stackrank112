@@ -15,7 +15,10 @@ export function competitionRanks(tiers) {
 }
 
 export class TierBoard {
-  constructor({ root, tray = null, renderCard, onChange, readOnly = false }) {
+  constructor({ root, tray = null, renderCard, onChange, readOnly = false, isLocked = () => false }) {
+    // isLocked(pid): locked cards can't be dragged, and rows holding them can't be
+    // moved, but other cards can still be dropped onto those rows (tying with them).
+    this.isLocked = isLocked;
     this.root = root;
     this.tray = tray;
     this.renderCard = renderCard;
@@ -61,11 +64,12 @@ export class TierBoard {
     if (!this.readOnly) this.root.appendChild(this._gap());
     this.tiers.forEach((tier, i) => {
       const row = document.createElement("div");
-      row.className = "tier";
+      row.className = "tier" + (tier.some((p) => this.isLocked(p)) ? " locked-row" : "");
       const head = document.createElement("div");
       head.className = "tier-head";
-      head.title = this.readOnly ? "" : "Drag to move this whole rank";
-      head.innerHTML = `<span>${ranks[i]}</span>${this.readOnly ? "" : '<span class="grip">⋮⋮</span>'}`;
+      const lockedRow = tier.some((p) => this.isLocked(p));
+      head.title = this.readOnly || lockedRow ? "" : "Drag to move this whole rank";
+      head.innerHTML = `<span>${ranks[i]}</span>${this.readOnly || lockedRow ? "" : '<span class="grip">⋮⋮</span>'}`;
       row.appendChild(head);
       row.appendChild(this._list(tier));
       this.root.appendChild(row);
@@ -90,7 +94,7 @@ export class TierBoard {
           forceFallback: true,
           fallbackTolerance: 3,
           emptyInsertThreshold: 12,
-          filter: "button, a",
+          filter: "button, a, .locked",
           preventOnFilter: false,
           onStart: () => this._start(),
           onEnd: () => this._end(),
@@ -100,7 +104,7 @@ export class TierBoard {
     this.sortables.push(
       Sortable.create(this.root, {
         handle: ".tier-head",
-        draggable: ".tier",
+        draggable: ".tier:not(.locked-row)",
         animation: 120,
         forceFallback: true,
         fallbackTolerance: 3,

@@ -54,6 +54,12 @@ class VersionIn(BaseModel):
     version: int
 
 
+class LayoutIn(BaseModel):
+    tiers: list[list[str]]
+    unplaced: list[str]
+    version: int
+
+
 def create_app(
     db_path: str | None = None,
     passcodes: dict[str, str] | None = None,
@@ -118,8 +124,8 @@ def create_app(
         ra, rb = store.ranking("A"), store.ranking("B")
         ms = store.merge_state()
         assigned = {pid: p.assigned for pid, p in projects.items()}
-        result = M.compute_merge(assigned, ra.tiers, rb.tiers, ms.decisions, ms.placements, ms.answers)
-        source_hash = M.state_hash(assigned, ra.tiers, rb.tiers, ms.decisions, ms.placements, ms.answers)
+        result = M.compute_merge(assigned, ra.tiers, rb.tiers, ms.decisions, ms.layout)
+        source_hash = M.state_hash(assigned, ra.tiers, rb.tiers, ms.decisions, result.board, result.unplaced)
         return {
             "projects": projects,
             "titles": {pid: p.title for pid, p in projects.items()},
@@ -376,71 +382,72 @@ def create_app(
         store.set_decision(key, stored)
         return redirect("/merge/resolve")
 
+    def layout_payload(ctx: dict) -> dict:
+        res: M.MergeResult = ctx["result"]
+        return {
+            "tiers": res.board,
+            "unplaced": res.unplaced,
+            "version": ctx["ms"].layout_version,
+            "reset": res.layout_reset,
+            "flags": [asdict(f) for f in res.flags],
+            "mixed": [asdict(m) for m in res.mixed],
+        }
+
     @app.get("/merge/place")
     def merge_place(request: Request, _: str = Depends(page_role("admin"))) -> Response:
         if r := require_merge_ready(request):
             return r
         ctx = merge_ctx()
         res: M.MergeResult = ctx["result"]
-        order = res.consensus.order or []
-        options = {
-            w.pid: [(k, M.describe_key(k, order, ctx["titles"])) for k in range(w.lo, w.hi + 1)]
-            for w in res.windows
-        }
-        manual = [w for w in res.windows if w.auto_key is None]
-        answered = []
-        for key, rel in sorted(ctx["ms"].answers.items()):
-            x, y = M.split_key(key)
-            answered.append({"x": x, "y": y, "rel": rel})
-        return render(request, "merge_place.html", step="place", steps=step_status(ctx), options=options,
-                      manual=manual, answered=answered,
-                      describe=lambda k: M.describe_key(k, order, ctx["titles"]), **ctx)
+        if not res.consensus.complete:
+            return render(request, "merge_place.html", step="place", steps=step_status(ctx), data=None, **ctx)
+        windows = {w.pid: w for w in res.windows}
+        items = {}
+        for pid, p in ctx["projects"].items():
+            w = windows.get(pid)
+            items[pid] = {
+                "id": pid, "title": p.title, "mentor": p.mentor, "assigned": p.assigned,
+                "rank_a": ctx["ranks_a"].get(pid), "rank_b": ctx["ranks_b"].get(pid),
+                "note_a": ctx["ra"].notes.get(pid, ""), "note_b": ctx["rb"].notes.get(pid, ""),
+                "locked": p.assigned == "both",
+                "above": w.above[-1] if w and w.above else None,
+                "below": w.below[0] if w and w.below else None,
+                "tied": w.tied[0] if w and w.tied else None,
+                "displaced": bool(w and w.auto_key is None),
+            }
+        data = {"items": items, **layout_payload(ctx)}
+        return render(request, "merge_place.html", step="place", steps=step_status(ctx), data=data, **ctx)
 
-    @app.post("/merge/placement")
-    def merge_placement(
-        request: Request, pid: str = Form(...), key: str = Form(...), _: str = Depends(api_role("admin"))
-    ) -> Response:
-        if r := require_merge_ready(request):
-            return r
-        res: M.MergeResult = merge_ctx()["result"]
-        windows = {w.pid: w for w in res.windows if w.auto_key is None}
-        if pid not in windows:
-            raise HTTPException(400, "Project does not need manual placement")
-        if key == "clear":
-            store.set_placement(pid, None)
-        else:
-            try:
-                k = int(key)
-            except ValueError:
-                raise HTTPException(400, "Bad key")
-            w = windows[pid]
-            if not w.lo <= k <= w.hi:
-                raise HTTPException(400, "Position out of range")
-            store.set_placement(pid, k)
-        return redirect("/merge/place")
+    @app.get("/api/placement")
+    def get_placement(_: str = Depends(api_role("admin"))) -> dict:
+        ctx = merge_ctx()
+        if not ctx["result"].consensus.complete:
+            raise HTTPException(400, "Resolve conflicts first")
+        return layout_payload(ctx)
 
-    @app.post("/merge/answer")
-    def merge_answer(
-        request: Request, b: str = Form(...), a: str = Form(...), rel: str = Form(...),
-        _: str = Depends(api_role("admin")),
-    ) -> Response:
-        """rel: relation of project b vs project a ('>' = b ranks higher)."""
-        projects = project_map()
-        if b not in projects or a not in projects or a == b:
-            raise HTTPException(400, "Unknown project")
-        if rel == "clear":
-            store.set_answer(M.pair_key(a, b), None)
-        elif rel in RELS:
-            key, stored = rel_for_storage(b, a, rel)
-            store.set_answer(key, stored)
-        else:
-            raise HTTPException(400, "Bad relation")
-        return redirect("/merge/place")
+    @app.put("/api/placement")
+    def put_placement(body: LayoutIn, _: str = Depends(api_role("admin"))) -> Response:
+        if not merge_ready():
+            raise HTTPException(400, "Both teams must submit first")
+        ctx = merge_ctx()
+        res: M.MergeResult = ctx["result"]
+        if not res.consensus.complete:
+            raise HTTPException(400, "Resolve conflicts first")
+        try:
+            tiers, unplaced = M.validate_layout(body.tiers, body.unplaced, res.consensus.order or [],
+                                                set(ctx["projects"]))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        try:
+            store.save_layout({"tiers": tiers, "unplaced": unplaced, "basis": res.basis}, body.version)
+        except VersionConflict:
+            return JSONResponse({"conflict": True, **layout_payload(merge_ctx())}, status_code=409)
+        return JSONResponse(layout_payload(merge_ctx()))
 
-    @app.post("/merge/answers/clear")
-    def merge_answers_clear(request: Request, _: str = Depends(api_role("admin"))) -> Response:
-        store.clear_answers()
-        flash(request, "All placement answers were cleared.", "ok")
+    @app.post("/merge/placement/reset")
+    def merge_placement_reset(request: Request, _: str = Depends(api_role("admin"))) -> Response:
+        store.clear_layout()
+        flash(request, "The board was reset to the automatic starting layout.", "ok")
         return redirect("/merge/place")
 
     @app.get("/merge/final")
@@ -468,7 +475,7 @@ def create_app(
         ctx = merge_ctx()
         res: M.MergeResult = ctx["result"]
         if res.proposal is None:
-            flash(request, "Finish resolving conflicts and placements first.", "error")
+            flash(request, "Finish resolving conflicts and place every project first.", "error")
             return redirect(f"/merge/{res.stage}")
         store.save_final(res.proposal, ctx["source_hash"], None)
         flash(request, "Final list generated from the merge. You can now fine-tune it by dragging.", "ok")

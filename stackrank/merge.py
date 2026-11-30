@@ -5,7 +5,7 @@ Terminology
 * A ranking is a list of *tiers* (best first); projects inside one tier are tied.
 * *Anchors* are projects ranked by both teams.
 * A relation ``rel`` between x and y is '>' (x ranked above y), '<' or '='.
-* Pair-keyed dicts (decisions, answers) use ``pair_key(x, y)`` == "x|y" with
+* Pair-keyed dicts (decisions) use ``pair_key(x, y)`` == "x|y" with
   x < y lexicographically, and store the relation of x relative to y.
 
 Placement keys
@@ -40,14 +40,6 @@ def pair_key(x: str, y: str) -> str:
 def split_key(key: str) -> tuple[str, str]:
     x, y = key.split("|", 1)
     return x, y
-
-
-def lookup(d: Mapping[str, str], x: str, y: str) -> str | None:
-    """Relation of x vs y from a pair-keyed dict, or None."""
-    r = d.get(pair_key(x, y))
-    if r is None:
-        return None
-    return r if x < y else FLIP[r]
 
 
 def positions(tiers: Tiers) -> dict[str, int]:
@@ -389,82 +381,156 @@ def placement_windows(
     return out
 
 
-def describe_key(key: int, anchor_order: Tiers, titles: Mapping[str, str] | None = None) -> str:
-    def name(tier: list[str]) -> str:
-        return " = ".join((titles or {}).get(p, p) for p in tier)
-
-    n = len(anchor_order)
-    if key % 2 == 1:
-        return f"tied with {name(anchor_order[key // 2])}"
-    g = key // 2
-    if n == 0:
-        return "(no anchors)"
-    if g == 0:
-        return f"above {name(anchor_order[0])}"
-    if g == n:
-        return f"below {name(anchor_order[-1])}"
-    return f"between {name(anchor_order[g - 1])} and {name(anchor_order[g])}"
+# ------------------------------------------------------- board layout
+#
+# Step 3 is a drag-and-drop board: all projects as tiers, with the shared
+# (anchor) projects locked in the consensus order. Single-team projects start in
+# the gap their team implied; displaced ones start in an "unplaced" tray.
 
 
-# --------------------------------------------------- gap interleaving
-
-
-def merge_chains(
-    ta: Tiers, tb: Tiers, answers: Mapping[str, str]
-) -> tuple[Tiers | None, tuple[str, str] | None, int]:
-    """Merge two internally-ordered tier chains via binary insertion.
-
-    Returns (merged, None, n_answers_used) when every needed comparison is in
-    ``answers``, else (None, (b_rep, a_rep), n_used) — the next question,
-    asking how b_rep compares to a_rep.
-    """
-    p = len(ta)
-    keys: list[int] = []
-    ilo = 0
-    used = 0
-    for tier in tb:
-        rep = tier[0]
-        lo, hi = ilo, p
-        tie: int | None = None
-        while lo < hi:
-            mid = (lo + hi) // 2
-            r = lookup(answers, rep, ta[mid][0])
-            if r is None:
-                return None, (rep, ta[mid][0]), used
-            used += 1
-            if r == ">":
-                hi = mid
-            elif r == "<":
-                lo = mid + 1
-            else:
-                tie = mid
-                break
-        if tie is not None:
-            keys.append(2 * tie + 1)
-            ilo = tie + 1
+def layout_keys(tiers: Tiers, anchor_order: Tiers) -> dict[str, int]:
+    """Placement key of every non-anchor project on a board (see module doc)."""
+    cpos = positions(anchor_order)
+    keys: dict[str, int] = {}
+    g = 0  # anchor tiers passed so far
+    for tier in tiers:
+        anc = [p for p in tier if p in cpos]
+        if anc:
+            k = cpos[anc[0]]
+            for p in tier:
+                if p not in cpos:
+                    keys[p] = 2 * k + 1
+            g = k + 1
         else:
-            keys.append(2 * lo)
-            ilo = lo
-    merged: Tiers = []
-    for i in range(p + 1):
-        merged.extend(list(t) for t, k in zip(tb, keys) if k == 2 * i)
-        if i < p:
-            row = list(ta[i])
-            for t, k in zip(tb, keys):
-                if k == 2 * i + 1:
-                    row.extend(t)
-            merged.append(row)
-    return merged, None, used
+            for p in tier:
+                keys[p] = 2 * g
+    return keys
 
 
-# ------------------------------------------------------- full pipeline
+def _norm_positions(tiers: Tiers) -> dict[str, float]:
+    """Relative position in a team's full list: 0 = top, 1 = bottom."""
+    ranks = competition_ranks(tiers)
+    n = sum(len(t) for t in tiers)
+    return {p: (r - 1) / (n - 1) if n > 1 else 0.0 for p, r in ranks.items()}
+
+
+def default_layout(a: Tiers, b: Tiers, windows: list[Window], anchor_order: Tiers) -> tuple[Tiers, list[str]]:
+    """Starting board: each single-team project in its implied gap.
+
+    Where both teams have projects in the same gap, the two chains are merged
+    by relative position in each team's own list (a first guess for the admin
+    to check). Displaced projects go to the unplaced tray.
+    """
+    na, nb = _norm_positions(a), _norm_positions(b)
+    by_key: dict[int, dict[str, list[str]]] = {}
+    unplaced: list[str] = []
+    for w in windows:
+        if w.auto_key is None:
+            unplaced.append(w.pid)
+        else:
+            by_key.setdefault(w.auto_key, {"A": [], "B": []})[w.team].append(w.pid)
+
+    tiers: Tiers = []
+    for key in range(2 * len(anchor_order) + 1):
+        bucket = by_key.get(key, {"A": [], "B": []})
+        if key % 2 == 1:
+            tiers.append(list(anchor_order[key // 2]) + bucket["A"] + bucket["B"])
+            continue
+        chains = []
+        for team, src, norm in (("A", a, na), ("B", b, nb)):
+            for i, tier in enumerate(restrict(src, bucket[team])):
+                score = sum(norm[p] for p in tier) / len(tier)
+                chains.append((score, team, i, tier))
+        chains.sort(key=lambda c: (c[0], c[1], c[2]))
+        tiers.extend(list(c[3]) for c in chains)
+    return clean_tiers(tiers), unplaced
+
+
+def validate_layout(
+    tiers: object, unplaced: object, anchor_order: Tiers, all_pids: set[str]
+) -> tuple[Tiers, list[str]]:
+    """Check a client-supplied board; raises ValueError."""
+    if not isinstance(unplaced, list) or not all(isinstance(p, str) for p in unplaced):
+        raise ValueError("unplaced must be a list of project ids")
+    clean = validate_tiers(tiers, all_pids)
+    placed = {p for t in clean for p in t}
+    if placed & set(unplaced) or len(set(unplaced)) != len(unplaced):
+        raise ValueError("a project appears more than once")
+    if placed | set(unplaced) != all_pids:
+        raise ValueError("every project must be on the board or in the tray exactly once")
+    anchors = {p for t in anchor_order for p in t}
+    if anchors & set(unplaced):
+        raise ValueError("shared projects can't be unplaced")
+    got = [sorted(t) for t in restrict(clean, anchors)]
+    if got != [sorted(t) for t in anchor_order]:
+        raise ValueError("shared projects must stay in the order from step 2")
+    return clean, list(unplaced)
 
 
 @dataclass
-class Question:
-    b: str  # project from team B's chain
-    a: str  # project from team A's chain
-    key: int  # gap key
+class Flag:
+    kind: Literal["range", "order"]
+    team: Literal["A", "B"]
+    x: str  # the flagged project ('order': ranked above y by its team)
+    y: str | None = None
+    above: str | None = None  # 'range': nearest anchor the team put above x
+    below: str | None = None
+    tied: str | None = None
+
+
+def placement_flags(tiers: Tiers, windows: list[Window], a: Tiers, b: Tiers, anchor_order: Tiers) -> list[Flag]:
+    """Single-team projects placed outside the range their team implied, and
+    pairs of single-team projects whose own team's order is reversed or tied."""
+    keys = layout_keys(tiers, anchor_order)
+    flags: list[Flag] = []
+    for w in windows:
+        if w.pid not in keys:
+            continue
+        k = keys[w.pid]
+        ok = (k == w.auto_key) if w.auto_key is not None else (w.lo <= k <= w.hi)
+        if not ok:
+            flags.append(Flag("range", w.team, w.pid, above=w.above[-1] if w.above else None,
+                              below=w.below[0] if w.below else None, tied=w.tied[0] if w.tied else None))
+    pos = positions(tiers)
+    for team, src in (("A", a), ("B", b)):
+        tp = positions(src)
+        mine = sorted(w.pid for w in windows if w.team == team and w.pid in pos)
+        for x, y in combinations(mine, 2):
+            r = rel_from_pos(tp, x, y)
+            if r == "=" or rel_from_pos(pos, x, y) == r:
+                continue
+            hi, lo = (x, y) if r == ">" else (y, x)
+            flags.append(Flag("order", team, hi, y=lo))  # type: ignore[arg-type]
+    return flags
+
+
+@dataclass
+class MixedGap:
+    key: int
+    above: list[str]  # anchor tier just above the gap ([] at the top)
+    below: list[str]  # anchor tier just below ([] at the bottom)
+    pids: list[str]
+
+
+def mixed_gaps(tiers: Tiers, anchor_order: Tiers, assigned: Mapping[str, str]) -> list[MixedGap]:
+    """Gaps holding projects from both teams: their relative order is a guess."""
+    keys = layout_keys(tiers, anchor_order)
+    by_key: dict[int, list[str]] = {}
+    for tier in tiers:
+        for p in tier:
+            if p in keys and keys[p] % 2 == 0:
+                by_key.setdefault(keys[p], []).append(p)
+    out = []
+    n = len(anchor_order)
+    for k, pids in sorted(by_key.items()):
+        if {assigned[p] for p in pids} >= {"A", "B"}:
+            g = k // 2
+            out.append(MixedGap(k, list(anchor_order[g - 1]) if g > 0 else [],
+                                list(anchor_order[g]) if g < n else [], pids))
+    return out
+
+
+# ------------------------------------------------------- full pipeline
 
 
 @dataclass
@@ -472,17 +538,19 @@ class MergeResult:
     anchors: set[str]
     consensus: Consensus
     windows: list[Window] = field(default_factory=list)
-    keys: dict[str, int] = field(default_factory=dict)  # resolved keys
-    needs_placement: list[Window] = field(default_factory=list)
-    question: Question | None = None
-    pending_gaps: int = 0
+    basis: str = ""  # hash of the inputs a saved layout depends on
+    board: Tiers = field(default_factory=list)
+    unplaced: list[str] = field(default_factory=list)
+    layout_reset: bool = False  # a saved layout was discarded (inputs changed)
+    flags: list[Flag] = field(default_factory=list)
+    mixed: list[MixedGap] = field(default_factory=list)
     proposal: Tiers | None = None
 
     @property
     def stage(self) -> str:
         if not self.consensus.complete:
             return "resolve"
-        if self.needs_placement or self.question:
+        if self.unplaced:
             return "place"
         return "final"
 
@@ -492,10 +560,10 @@ def compute_merge(
     a: Tiers,
     b: Tiers,
     decisions: Mapping[str, str],
-    placements: Mapping[str, int],
-    answers: Mapping[str, str],
+    layout: Mapping[str, object] | None = None,
 ) -> MergeResult:
-    """assigned: pid -> 'A' | 'B' | 'both'."""
+    """assigned: pid -> 'A' | 'B' | 'both'.
+    layout: saved board {'tiers', 'unplaced', 'basis'} or None."""
     anchors = {p for p, t in assigned.items() if t == "both"}
     a_only = {p for p, t in assigned.items() if t == "A"}
     b_only = {p for p, t in assigned.items() if t == "B"}
@@ -505,37 +573,23 @@ def compute_merge(
         return res
     order = cons.order or []
     res.windows = placement_windows("A", a, a_only, order) + placement_windows("B", b, b_only, order)
-    for w in res.windows:
-        if w.auto_key is not None:
-            res.keys[w.pid] = w.auto_key
-        elif w.pid in placements and w.lo <= placements[w.pid] <= w.hi:
-            res.keys[w.pid] = int(placements[w.pid])
-        else:
-            res.needs_placement.append(w)
-    if res.needs_placement:
-        return res
+    res.basis = state_hash(dict(assigned), a, b, order)
 
-    n = len(order)
-    by_key: dict[int, dict[str, list[str]]] = {}
-    for w in res.windows:
-        by_key.setdefault(res.keys[w.pid], {"A": [], "B": []})[w.team].append(w.pid)
-
-    final: Tiers = []
-    for key in range(2 * n + 1):
-        bucket = by_key.get(key, {"A": [], "B": []})
-        if key % 2 == 1:
-            final.append(list(order[key // 2]) + sorted(bucket["A"]) + sorted(bucket["B"]))
-            continue
-        ta, tb = restrict(a, bucket["A"]), restrict(b, bucket["B"])
-        merged, q, _ = merge_chains(ta, tb, answers)
-        if q is not None:
-            res.pending_gaps += 1
-            if res.question is None:
-                res.question = Question(b=q[0], a=q[1], key=key)
-            continue
-        final.extend(merged or [])
-    if res.question is None:
-        res.proposal = clean_tiers(final)
+    board: tuple[Tiers, list[str]] | None = None
+    if layout is not None:
+        if layout.get("basis") == res.basis:
+            try:
+                board = validate_layout(layout.get("tiers"), layout.get("unplaced"), order, set(assigned))
+            except ValueError:
+                board = None
+        res.layout_reset = board is None
+    if board is None:
+        board = default_layout(a, b, res.windows, order)
+    res.board, res.unplaced = board
+    res.flags = placement_flags(res.board, res.windows, a, b, order)
+    res.mixed = mixed_gaps(res.board, order, assigned)
+    if not res.unplaced:
+        res.proposal = clean_tiers(res.board)
     return res
 
 

@@ -167,3 +167,17 @@ form.inline { display: inline; }
   .compare { grid-template-columns: 1fr 40px 1fr; }
   .vs { grid-template-columns: 1fr; }
 }
+
+/* Place step */
+.card.locked { cursor: default; background: #fffbf3; }
+.card.locked .lock { position: absolute; top: 4px; right: 6px; font-size: 0.75rem; opacity: 0.6; }
+.tier.locked-row { background: #fffdf8; border-color: #ecd9b4; }
+.tier.locked-row .tier-head { cursor: default; color: var(--anchor); }
+.card .hint { font-size: 0.75rem; color: var(--muted); margin-top: 3px; }
+.card.flagged { box-shadow: 0 0 0 2px #e0a526; }
+.card.displaced { border-style: dashed; }
+.side-list { list-style: none; padding: 0; margin: 6px 0 12px; }
+.side-list li { padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 0.85rem; border: 1px solid var(--line); margin-bottom: 6px; background: #fff; }
+.side-list li:hover { border-color: var(--accent); }
+#tray-wrap.done { display: none; }
+.btn.disabled { opacity: 0.5; }

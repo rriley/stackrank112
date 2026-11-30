@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_merge_macros.html" import steps_nav, project_box, src_pill %}
+{% from "_merge_macros.html" import steps_nav %}
 {% block title %}Place · Merge · Stack Rank{% endblock %}
 {% block content %}
 <h1>Merge</h1>
@@ -8,100 +8,56 @@
 {% if not result.consensus.complete %}
   <div class="flash warn">Resolve the conflicts between shared projects first. <a href="/merge/resolve">Go to step 2 →</a></div>
 {% else %}
+  {% if result.layout_reset %}
+  <div class="flash warn">The teams' rankings or the order of shared projects changed since you last arranged this board, so it was reset to the automatic starting layout.</div>
+  {% endif %}
 
-<div class="panel small muted" style="margin-bottom:16px">
-  Each project ranked by only one team is placed between the same shared projects it sat between in that team's list.
-  If a Team A project and a Team B project land in the same gap, you are asked which is better. Each team's own order
-  inside a gap is kept, so only a few questions are needed.
-</div>
+  <div class="panel small" style="margin-bottom:16px">
+    Shared projects (🔒) are locked in the order from step 2. Each single-team project starts in the spot its team implied.
+    Drag projects to adjust: drop one <b>onto</b> a row to tie it, or <b>between</b> rows to give it its own rank.
+    Where both teams have projects in the same gap, the starting order is a guess based on each project's relative position
+    in its own team's list, so check those spots (listed on the right).
+  </div>
 
-{% if result.needs_placement %}
-<div class="panel">
-  <h2 style="margin-top:0">Needs your placement ({{ result.needs_placement|length }})</h2>
-  <p class="small muted">Your conflict decisions reversed the shared projects these were ranked between, so their original spot no longer exists.</p>
-  {% for w in result.needs_placement %}
-  <div class="panel" style="background:var(--bg)">
-    <b>{{ titles[w.pid] }}</b> {{ src_pill(projects[w.pid]) }}
-    <div class="small">Team {{ w.team }} put it
-      {% if w.above %}just below <b>{{ titles[w.above[-1]] }}</b>{% endif %}
-      {% if w.above and w.below %} and {% endif %}
-      {% if w.below %}just above <b>{{ titles[w.below[0]] }}</b>{% endif %}
-      {% if w.tied %}tied with <b>{{ w.tied|map("extract", titles)|join(", ") }}</b>{% endif %}.
-    </div>
-    {% set nt = (w.team == "A") and ra.notes.get(w.pid) or rb.notes.get(w.pid) %}
-    {% if nt %}<div class="note {{ w.team|lower }}"><span class="who">Team {{ w.team }} note</span>{{ nt }}</div>{% endif %}
-    <form method="post" action="/merge/placement" style="margin-top:8px">
-      <input type="hidden" name="pid" value="{{ w.pid }}">
-      <select name="key" required>
-        {% for k, label in options[w.pid] %}<option value="{{ k }}">{{ label }}</option>{% endfor %}
-      </select>
-      <button class="primary">Place</button>
+  <div class="toolbar">
+    <a class="btn primary" id="continue-btn" href="/merge/final">Continue to final list →</a>
+    <button id="undo-btn" disabled>Undo</button>
+    <form method="post" action="/merge/placement/reset" class="inline"
+          onsubmit="return confirm('Throw away your arrangement and go back to the automatic starting layout?')">
+      <button>Reset to automatic layout</button>
     </form>
+    <span class="status" id="save-status"></span>
   </div>
-  {% endfor %}
-</div>
-{% elif result.question %}
-  {% set q = result.question %}
-  <div class="panel">
-    <div class="toolbar" style="margin-bottom:0">
-      <b>Which project is better?</b>
-      <span class="status">{{ result.pending_gaps }} gap{{ "s" if result.pending_gaps != 1 }} still need answers · {{ answered|length }} answered so far</span>
+
+  <div class="final-layout">
+    <div>
+      <div id="tray-wrap" class="panel">
+        <b>Unplaced (<span id="unplaced-count">0</span>)</b>
+        <span class="small muted">Your step-2 decisions reversed the shared projects these were ranked between. Drag each one onto the board.</span>
+        <div id="tray" class="tray" style="margin-top:6px"></div>
+      </div>
+      <p class="small muted" style="margin-top:0">
+        Stripe: <span style="color:var(--a)">■</span> Team A only, <span style="color:var(--b)">■</span> Team B only,
+        <span style="color:var(--anchor)">■</span> both teams. <span class="pill a">A #n</span> / <span class="pill b">B #n</span> are each team's original rank.
+      </p>
+      <div id="board" class="board"></div>
     </div>
-    <p class="small muted">Both projects sit {{ describe(q.key) }}.</p>
-    <div class="vs">
-      {{ project_box(projects[q.a], ra, rb, ranks_a, ranks_b) }}
-      <div class="mid">vs</div>
-      {{ project_box(projects[q.b], ra, rb, ranks_a, ranks_b) }}
-    </div>
-    <div class="choices">
-      {% for rel, label in [("<", titles[q.a] ~ " is better"), ("=", "Tie"), (">", titles[q.b] ~ " is better")] %}
-      <form method="post" action="/merge/answer" class="inline">
-        <input type="hidden" name="b" value="{{ q.b }}"><input type="hidden" name="a" value="{{ q.a }}">
-        <input type="hidden" name="rel" value="{{ rel }}">
-        <button class="{{ 'primary' if rel != '=' }}">{{ label }}</button>
-      </form>
-      {% endfor %}
-    </div>
+    <aside>
+      <div class="panel">
+        <b>Check these spots</b>
+        <div id="mixed"></div>
+        <b>Flags</b>
+        <p class="small muted" style="margin:2px 0 0">Placements that go against a team's ranking. These are warnings only.</p>
+        <div id="flags"></div>
+      </div>
+    </aside>
   </div>
-{% else %}
-  <div class="flash ok">Every project has a place. <a class="btn primary" href="/merge/final">Go to the final list →</a></div>
+  <script type="application/json" id="data">{{ data|tojson }}</script>
 {% endif %}
-
-{% if manual %}
-<div class="panel">
-  <h2 style="margin-top:0">Manual placements</h2>
-  <table>
-    {% for w in manual %}
-    <tr>
-      <td>{{ titles[w.pid] }}</td>
-      <td class="small">{% if w.pid in result.keys %}{{ describe(result.keys[w.pid]) }}{% else %}<i>not placed</i>{% endif %}</td>
-      <td>{% if w.pid in ms.placements %}<form method="post" action="/merge/placement" class="inline">
-        <input type="hidden" name="pid" value="{{ w.pid }}"><input type="hidden" name="key" value="clear">
-        <button class="link">undo</button></form>{% endif %}</td>
-    </tr>
-    {% endfor %}
-  </table>
-</div>
-{% endif %}
-
-{% if answered %}
-<details class="panel">
-  <summary>Answered comparisons ({{ answered|length }})</summary>
-  <table>
-    {% for x in answered %}
-    <tr>
-      <td>{% if x.rel == ">" %}<b>{{ titles[x.x] }}</b> better than {{ titles[x.y] }}{% elif x.rel == "<" %}<b>{{ titles[x.y] }}</b> better than {{ titles[x.x] }}{% else %}{{ titles[x.x] }} tied with {{ titles[x.y] }}{% endif %}</td>
-      <td><form method="post" action="/merge/answer" class="inline">
-        <input type="hidden" name="b" value="{{ x.x }}"><input type="hidden" name="a" value="{{ x.y }}">
-        <input type="hidden" name="rel" value="clear"><button class="link">undo</button></form></td>
-    </tr>
-    {% endfor %}
-  </table>
-  <form method="post" action="/merge/answers/clear" onsubmit="return confirm('Clear every placement answer and manual placement?')">
-    <button class="danger">Clear all answers</button>
-  </form>
-</details>
-{% endif %}
-
+{% endblock %}
+{% block scripts %}
+{% if data %}
+<script src="/static/vendor/Sortable.min.js"></script>
+<script type="module" src="/static/place.js"></script>
 {% endif %}
 {% endblock %}

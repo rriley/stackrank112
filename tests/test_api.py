@@ -1,6 +1,5 @@
 import csv
 import io
-import re
 from pathlib import Path
 
 import pytest
@@ -114,32 +113,39 @@ def test_full_flow(app):
     admin.post("/merge/decision", data={"x": "p05", "y": "p06", "rel": "<"})
     assert "All conflicts between shared projects are resolved" in admin.get("/merge/resolve").text
 
-    # p12 (A: between p05 and p06) is displaced because p06 now ranks above p05.
-    page = admin.get("/merge/place").text
-    assert "Needs your placement" in page and "Group Chat Summarizer" in page
-    # Out-of-range placement is rejected; key 19 = tied with anchor tier 9 doesn't exist.
-    assert admin.post("/merge/placement", data={"pid": "p12", "key": "99"}).status_code == 400
-    assert "Tutor Matcher" in page  # B put p15 between p03 and p02, which the decision flipped
+    # p12 (A: between p05 and p06) is displaced because p06 now ranks above p05, and
+    # p15 (B: between p03 and p02) because p02 now ranks above p03.
+    assert "Unplaced" in admin.get("/merge/place").text
+    lay = admin.get("/api/placement").json()
+    assert sorted(lay["unplaced"]) == ["p12", "p15"]
+    anchors_in_order = [p for t in lay["tiers"] for p in t if p in {f"p{i:02d}" for i in range(1, 7)}]
+    assert anchors_in_order == ["p01", "p02", "p03", "p04", "p06", "p05"]
+    # Generating the final list is refused while projects are unplaced.
+    admin.post("/merge/final/generate")
+    assert admin.get("/merge/final").text.count("Generate final list") == 0
 
-    # Place displaced projects (first offered slot) and answer pairwise questions
-    # with a simple oracle: lower id = better.
-    for _ in range(50):
-        page = admin.get("/merge/place").text
-        if "Every project has a place" in page:
-            break
-        if "Needs your placement" in page:
-            pid = re.search(r'name="pid" value="([^"]+)">\s*<select', page).group(1)
-            key = re.search(r'<option value="(\d+)">', page).group(1)
-            assert admin.post("/merge/placement", data={"pid": pid, "key": key}).status_code == 200
-            continue
-        m = re.search(r'name="b" value="([^"]+)"><input type="hidden" name="a" value="([^"]+)">', page)
-        assert m, page
-        bq, aq = m.groups()
-        rel = ">" if bq < aq else "<"
-        admin.post("/merge/answer", data={"b": bq, "a": aq, "rel": rel})
-    else:
-        pytest.fail("placement did not converge")
+    # The board can't reorder shared projects.
+    bad = [t[:] for t in lay["tiers"]]
+    i1 = next(i for i, t in enumerate(bad) if "p01" in t)
+    i2 = next(i for i, t in enumerate(bad) if "p02" in t)
+    bad[i1], bad[i2] = bad[i2], bad[i1]
+    r = admin.put("/api/placement", json={"tiers": bad, "unplaced": lay["unplaced"], "version": lay["version"]})
+    assert r.status_code == 400 and "order from step 2" in r.json()["detail"]
 
+    # Place p12 tied with p06 (inside its allowed range) and p15 at the very bottom (outside).
+    tiers = [t[:] for t in lay["tiers"]]
+    next(t for t in tiers if "p06" in t).append("p12")
+    tiers.append(["p15"])
+    r = admin.put("/api/placement", json={"tiers": tiers, "unplaced": [], "version": lay["version"]})
+    assert r.status_code == 200, r.text
+    placed = r.json()
+    assert placed["unplaced"] == []
+    assert [(f["kind"], f["x"]) for f in placed["flags"] if f["kind"] == "range"] == [("range", "p15")]
+    # Stale version -> 409 with the current board.
+    stale = admin.put("/api/placement", json={"tiers": tiers, "unplaced": [], "version": lay["version"]})
+    assert stale.status_code == 409 and stale.json()["version"] == placed["version"]
+    # The saved board is what the merge uses.
+    assert admin.get("/api/placement").json()["tiers"] == placed["tiers"]
     admin.post("/merge/final/generate")
     final = admin.get("/api/final").json()
     flat = [p for t in final["tiers"] for p in t]

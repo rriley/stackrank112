@@ -28,8 +28,8 @@ CREATE TABLE IF NOT EXISTS rankings (
 CREATE TABLE IF NOT EXISTS merge_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     decisions_json TEXT NOT NULL DEFAULT '{}',
-    placements_json TEXT NOT NULL DEFAULT '{}',
-    answers_json TEXT NOT NULL DEFAULT '{}',
+    layout_json TEXT,              -- step-3 board: {"tiers", "unplaced", "basis"}
+    layout_version INTEGER NOT NULL DEFAULT 0,
     final_tiers_json TEXT,
     final_source_hash TEXT,
     final_version INTEGER NOT NULL DEFAULT 0
@@ -67,8 +67,8 @@ class Ranking:
 @dataclass
 class MergeState:
     decisions: dict[str, str]
-    placements: dict[str, int]
-    answers: dict[str, str]
+    layout: dict | None  # {"tiers", "unplaced", "basis"} or None (use the default board)
+    layout_version: int
     final_tiers: list[list[str]] | None
     final_source_hash: str | None
     final_version: int
@@ -92,6 +92,10 @@ class Store:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(projects)")}
             if "mentor" not in cols:  # database created by an older version
                 conn.execute("ALTER TABLE projects ADD COLUMN mentor TEXT NOT NULL DEFAULT ''")
+            mcols = {r[1] for r in conn.execute("PRAGMA table_info(merge_state)")}
+            if "layout_json" not in mcols:
+                conn.execute("ALTER TABLE merge_state ADD COLUMN layout_json TEXT")
+                conn.execute("ALTER TABLE merge_state ADD COLUMN layout_version INTEGER NOT NULL DEFAULT 0")
             conn.commit()
         finally:
             conn.close()
@@ -138,7 +142,7 @@ class Store:
             "version=version+1, updated_at=NULL"
         )
         c.execute(
-            "UPDATE merge_state SET decisions_json='{}', placements_json='{}', answers_json='{}', "
+            "UPDATE merge_state SET decisions_json='{}', layout_json=NULL, layout_version=layout_version+1, "
             "final_tiers_json=NULL, final_source_hash=NULL, final_version=final_version+1"
         )
 
@@ -213,15 +217,15 @@ class Store:
             r = c.execute("SELECT * FROM merge_state WHERE id=1").fetchone()
         return MergeState(
             decisions=json.loads(r["decisions_json"]),
-            placements={k: int(v) for k, v in json.loads(r["placements_json"]).items()},
-            answers=json.loads(r["answers_json"]),
+            layout=json.loads(r["layout_json"]) if r["layout_json"] else None,
+            layout_version=r["layout_version"],
             final_tiers=json.loads(r["final_tiers_json"]) if r["final_tiers_json"] else None,
             final_source_hash=r["final_source_hash"],
             final_version=r["final_version"],
         )
 
     def _update_dict(self, column: str, key: str, value: object | None) -> None:
-        assert column in ("decisions_json", "placements_json", "answers_json")
+        assert column == "decisions_json"
         with self.tx() as c:
             d = json.loads(c.execute(f"SELECT {column} FROM merge_state WHERE id=1").fetchone()[0])
             if value is None:
@@ -233,15 +237,20 @@ class Store:
     def set_decision(self, key: str, rel: str | None) -> None:
         self._update_dict("decisions_json", key, rel)
 
-    def set_placement(self, pid: str, key: int | None) -> None:
-        self._update_dict("placements_json", pid, key)
-
-    def set_answer(self, key: str, rel: str | None) -> None:
-        self._update_dict("answers_json", key, rel)
-
-    def clear_answers(self) -> None:
+    def save_layout(self, layout: dict, version: int) -> int:
         with self.tx() as c:
-            c.execute("UPDATE merge_state SET answers_json='{}', placements_json='{}' WHERE id=1")
+            cur = c.execute(
+                "UPDATE merge_state SET layout_json=?, layout_version=layout_version+1 "
+                "WHERE id=1 AND layout_version=?",
+                (json.dumps(layout), version),
+            )
+            if cur.rowcount == 0:
+                raise VersionConflict()
+            return c.execute("SELECT layout_version FROM merge_state WHERE id=1").fetchone()[0]
+
+    def clear_layout(self) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE merge_state SET layout_json=NULL, layout_version=layout_version+1 WHERE id=1")
 
     def save_final(self, tiers: list[list[str]], source_hash: str | None, version: int | None) -> int:
         """Store the final list. version=None forces (used by 'generate')."""

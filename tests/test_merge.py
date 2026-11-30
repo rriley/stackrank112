@@ -9,9 +9,13 @@ from stackrank.merge import (
     compute_merge,
     consensus_anchor_order,
     constraint_violations,
-    merge_chains,
+    default_layout,
+    layout_keys,
+    mixed_gaps,
     pair_key,
+    placement_flags,
     placement_windows,
+    validate_layout,
     validate_tiers,
 )
 
@@ -118,86 +122,68 @@ def test_placement_tied_with_anchor():
     assert w.auto_key == 3
 
 
-def test_merge_chains_binary_insertion_bounds_questions():
-    ta = [[f"a{i}"] for i in range(8)]
-    tb = [["b0"], ["b1"]]
-    truth = {"b0": 2.5, "b1": 6.5}  # b0 between a2/a3, b1 between a6/a7
-
-    answers: dict[str, str] = {}
-    asked = 0
-    while True:
-        merged, q, _ = merge_chains(ta, tb, answers)
-        if q is None:
-            break
-        bq, aq = q
-        asked += 1
-        bv, av = truth[bq], int(aq[1:])
-        r = ">" if bv < av else "<"
-        answers[pair_key(bq, aq)] = r if bq < aq else {"<": ">", ">": "<"}[r]
-    assert asked <= len(tb) * math.ceil(math.log2(len(ta) + 1))
-    flat = [t[0] for t in merged]
-    assert flat == ["a0", "a1", "a2", "b0", "a3", "a4", "a5", "a6", "b1", "a7"]
+def test_layout_keys():
+    order = T("a1 a2")
+    assert layout_keys(T("x a1 y=a2 z"), order) == {"x": 0, "y": 3, "z": 4}
 
 
-def test_merge_chains_tie_answer():
-    ta, tb = [["a0"], ["a1"]], [["b0"], ["b1"]]
-    # binary search for b0 asks a1 first (mid of [0,2)); answer: tied with a1
-    merged, q, _ = merge_chains(ta, tb, {})
-    assert q == ("b0", "a1")
-    answers = {pair_key("b0", "a1"): "="}
-    merged, q, _ = merge_chains(ta, tb, answers)
-    assert q is None  # b1 is below b0 = a1, so it must go to the end: no question
-    assert merged == [["a0"], ["a1", "b0"], ["b1"]]
-
-
-def _resolve_all(assigned, a, b, decide, answer, place=lambda w: w.lo):
-    decisions, placements, answers = {}, {}, {}
-    for _ in range(200):
-        res = compute_merge(assigned, a, b, decisions, placements, answers)
-        if res.consensus.unresolved:
-            c = res.consensus.unresolved[0]
-            decisions[c.key] = decide(c)
-        elif res.needs_placement:
-            w = res.needs_placement[0]
-            placements[w.pid] = place(w)
-        elif res.question:
-            q = res.question
-            r = answer(q.b, q.a)
-            answers[pair_key(q.b, q.a)] = r if q.b < q.a else {"<": ">", ">": "<", "=": "="}[r]
-        else:
-            return res
-    raise AssertionError("did not converge")
-
-
-def test_full_pipeline_interleaves_both_teams():
+def test_default_layout_interleaves_by_relative_position():
     assigned = {"a1": "both", "a2": "both", "x1": "A", "x2": "A", "y1": "B", "y2": "B"}
-    a = T("x1 a1 x2 a2")
-    b = T("a1 y1 y2 a2")
-    truth = {"x1": 0, "a1": 1, "y1": 2, "x2": 3, "y2": 4, "a2": 5}
-    res = _resolve_all(
-        assigned, a, b,
-        decide=lambda c: ">",
-        answer=lambda p, q: ">" if truth[p] < truth[q] else "<",
-    )
-    assert res.proposal == T("x1 a1 y1 x2 y2 a2")
-    assert constraint_violations(res.proposal, a, b) == []
+    a = T("a1 x1 x2 a2")  # x1 at 1/3, x2 at 2/3 of A's list
+    b = T("a1 y1 a2 y2")  # y1 at 1/3 -> ties with x1 on score, A goes first; y2 below a2
+    order = consensus_anchor_order(a, b, {"a1", "a2"}, {}).order
+    ws = placement_windows("A", a, {"x1", "x2"}, order) + placement_windows("B", b, {"y1", "y2"}, order)
+    tiers, unplaced = default_layout(a, b, ws, order)
+    assert tiers == T("a1 x1 y1 x2 a2 y2") and unplaced == []
+    assert [m.pids for m in mixed_gaps(tiers, order, assigned)] == [["x1", "y1", "x2"]]
 
 
-def test_full_pipeline_with_conflict_and_displaced_project():
+def test_default_layout_puts_displaced_in_tray():
     assigned = {"a1": "both", "a2": "both", "x": "A", "y": "B"}
-    a = T("a1 x a2 y")
-    b = T("a2 a1 y")
-    # Admin sides with B: a2 above a1 -> x (A: below a1, above a2) is displaced.
-    res = _resolve_all(
-        assigned, a, b,
-        decide=lambda c: "<",  # a1 < a2
-        answer=lambda p, q: ">",
-        place=lambda w: w.lo + 1,  # tie with a2 tier
-    )
-    assert res.proposal is not None
-    flat = [p for t in res.proposal for p in t]
-    assert set(flat) == set(assigned)
-    assert res.proposal[0] == ["a2", "x"]
+    a, b = T("a1 x a2"), T("a2 a1 y")
+    res = compute_merge(assigned, a, b, {"a1|a2": "<"})  # admin sides with B: a2 above a1
+    assert res.unplaced == ["x"]
+    assert res.board == T("a2 a1 y")
+    assert res.proposal is None and res.stage == "place"
+
+
+def test_validate_layout():
+    order = T("a1 a2")
+    pids = {"a1", "a2", "x"}
+    assert validate_layout([["a1"], ["x", "a2"]], [], order, pids) == (T("a1 x=a2"), [])
+    assert validate_layout([["a1"], ["a2"]], ["x"], order, pids)[1] == ["x"]
+    for tiers, unplaced in (
+        ([["a2"], ["a1"], ["x"]], []),  # anchors reordered
+        ([["a1", "a2"], ["x"]], []),  # anchors merged into one tier
+        ([["a1"], ["a2"]], []),  # x missing
+        ([["a1"], ["a2"], ["x"]], ["x"]),  # x twice
+        ([["a1"]], ["a2", "x"]),  # anchor in tray
+    ):
+        with pytest.raises(ValueError):
+            validate_layout(tiers, unplaced, order, pids)
+
+
+def test_placement_flags_range_and_team_order():
+    a = T("a1 x1 x2 a2")
+    order = T("a1 a2")
+    ws = placement_windows("A", a, {"x1", "x2"}, order)
+    assert placement_flags(T("a1 x1 x2 a2"), ws, a, [], order) == []
+    flags = placement_flags(T("x2 a1 x1 a2"), ws, a, [], order)
+    kinds = sorted((f.kind, f.x, f.y) for f in flags)
+    assert kinds == [("order", "x1", "x2"), ("range", "x2", None)]
+
+
+def test_saved_layout_kept_until_basis_changes():
+    assigned = {"a1": "both", "a2": "both", "x": "A", "y": "B"}
+    a, b = T("a1 x a2"), T("a1 y a2")
+    res = compute_merge(assigned, a, b, {})
+    custom = {"tiers": T("a1 y x a2"), "unplaced": [], "basis": res.basis}
+    res2 = compute_merge(assigned, a, b, {}, custom)
+    assert res2.board == T("a1 y x a2") and not res2.layout_reset
+    assert res2.proposal == T("a1 y x a2")
+    # Team B re-ranks: the saved layout no longer applies and is reset.
+    res3 = compute_merge(assigned, a, T("a1 a2 y"), {}, custom)
+    assert res3.layout_reset and res3.board == T("a1 x a2 y")
 
 
 def test_violations_hard_and_soft():
