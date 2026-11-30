@@ -15,11 +15,12 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 COPY stackrank ./stackrank
-RUN uv sync --frozen --no-dev
+# Don't depend on the host checkout's permissions: the app runs as a non-root user.
+RUN uv sync --frozen --no-dev && chmod -R a+rX /app
 
 # The database lives in /data (bind-mount a host directory there). The entrypoint
 # fixes its ownership and then runs the app as PUID:PGID, never as root.
-COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN mkdir -p /data
 
 ENV STACKRANK_DB=/data/stackrank.db \
