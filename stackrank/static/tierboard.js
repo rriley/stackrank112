@@ -184,13 +184,15 @@ export class TierBoard {
       this.sortables.push(
         Sortable.create(el, {
           group: "cards",
+          draggable: ".card:not(.drag-origin)",
           animation: 120,
           forceFallback: true,
           fallbackTolerance: 3,
           emptyInsertThreshold: 12,
           filter: "button, a, .locked",
           preventOnFilter: false,
-          onStart: (evt) => this._start(evt.item && evt.item.dataset.pid, "card"),
+          onStart: (evt) => this._start(evt.item, "card"),
+          onChange: () => this._moved(),
           onEnd: () => this._end(),
         })
       );
@@ -198,33 +200,49 @@ export class TierBoard {
     this.sortables.push(
       Sortable.create(this.root, {
         handle: ".tier-head, .break-handle",
-        draggable: ".tier:not(.locked-row), .break-row",
+        draggable: ".tier:not(.locked-row):not(.drag-origin), .break-row:not(.drag-origin)",
         filter: "button, input",
         preventOnFilter: false,
         animation: 120,
         forceFallback: true,
         fallbackTolerance: 3,
-        onStart: () => this._start(null, "row"),
+        onStart: (evt) => this._start(evt.item, "row"),
+        onChange: () => this._moved(),
         onEnd: () => this._end(),
       })
     );
   }
 
-  _start(pid, kind) {
+  _start(item, kind) {
     this.dragging = true;
-    if (pid) this.onDragStart(pid);
+    // Leave a greyed-out copy where the dragged item started, so its old place stays
+    // visible while Sortable's ghost moves around to preview the new one.
+    if (item) {
+      const origin = item.cloneNode(true);
+      origin.classList.remove("sortable-ghost", "sortable-chosen", "sortable-drag");
+      origin.classList.add("drag-origin");
+      origin.setAttribute("aria-hidden", "true");
+      origin.classList.add("unmoved");
+      item.before(origin);
+      this.origin = origin;
+    }
+    if (kind === "card" && item) this.onDragStart(item.dataset.pid);
     // Only card drags open up the gaps as "new rank" drop targets; when a whole
     // row (a rank or a divider line) is moved, the gaps have no role.
     this.root.classList.add(kind === "card" ? "dragging" : "dragging-row");
   }
 
-  _end() {
-    this.root.classList.remove("dragging", "dragging-row");
-    const read = (el) => [...el.querySelectorAll(".card")].map((c) => c.dataset.pid);
+  // Read the board's ranking back from the DOM, ignoring the start-position copy and
+  // Sortable's floating drag clone (which it appends inside the source list).
+  _read() {
+    const skip = ".drag-origin, .sortable-fallback";
+    const read = (el) =>
+      [...el.querySelectorAll(".card")].filter((c) => !c.closest(skip)).map((c) => c.dataset.pid);
     const tiers = [];
     const byId = new Map(this.breaks.map((b) => [b.id, b]));
     const breaks = [];
     for (const row of this.root.children) {
+      if (row.matches(skip)) continue;
       if (row.classList.contains("break-row")) {
         const b = byId.get(row.dataset.bid);
         if (b) breaks.push({ ...b, after: tiers.length });
@@ -238,6 +256,26 @@ export class TierBoard {
       JSON.stringify(tiers) !== JSON.stringify(this.tiers) ||
       JSON.stringify(unranked) !== JSON.stringify(this.unranked) ||
       JSON.stringify(breaks) !== JSON.stringify(this.breaks);
+    return { tiers, unranked, breaks, changed };
+  }
+
+  // The ghost moved: hide the start-position copy whenever dropping here would leave the
+  // ranking as it was, so only one copy shows. Order within a row (a tie) and within the
+  // tray doesn't count: a card dropped anywhere back in its own row is "unmoved".
+  _moved() {
+    if (!this.origin) return;
+    const now = this._read();
+    const key = (tiers, unranked, breaks) =>
+      JSON.stringify([tiers.map((t) => [...t].sort()), [...unranked].sort(), breaks]);
+    const same = key(now.tiers, now.unranked, now.breaks) === key(this.tiers, this.unranked, this.breaks);
+    this.origin.classList.toggle("unmoved", same);
+  }
+
+  _end() {
+    if (this.origin) this.origin.remove();
+    this.origin = null;
+    this.root.classList.remove("dragging", "dragging-row");
+    const { tiers, unranked, breaks, changed } = this._read();
     // Re-render after Sortable finishes its own DOM cleanup.
     setTimeout(() => {
       this.dragging = false;

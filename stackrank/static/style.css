@@ -89,10 +89,22 @@ th { font-weight: 600; color: var(--muted); font-size: 0.85rem; }
 }
 .tier-head .grip { font-size: 0.7rem; letter-spacing: -1px; }
 .tier-items { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; min-height: 48px; flex: 1; align-content: flex-start; }
-.gap .tier-items { min-height: 14px; padding: 2px 6px; border-radius: 6px; transition: min-height 0.1s; }
-.board.dragging .gap .tier-items { min-height: 40px; border: 2px dashed var(--line); background: #fafbfc; margin: 2px 0 2px 58px; }
-.board.dragging .gap .tier-items::before { content: "drop here for a new rank"; color: var(--muted); font-size: 0.8rem; align-self: center; }
-.board.dragging .gap .tier-items:has(.card)::before { content: none; }
+.gap .tier-items { min-height: 14px; padding: 2px 6px; border-radius: 6px; position: relative; }
+/* While a card is dragged the gaps become visible "new rank" slots, but they keep their
+   resting height: picking a card up must not move anything on the board. A transparent
+   ::after (hit-tested as part of the gap) widens the drop target into the neighbouring
+   rows without taking up layout space. */
+.board.dragging .gap .tier-items { border: 2px dashed #b9c4da; background: #fafbfc; margin-left: 58px; z-index: 1; }
+.board.dragging .gap .tier-items::after { content: ""; position: absolute; inset: -7px 0; }
+/* A card hovering over a gap shows as a thin insertion line rather than a full card, so the
+   gap never grows. (If it did, it would collapse again as the pointer moved on, the rows
+   below would jump up under the pointer, and the next row would get skipped.) */
+.board.dragging .gap .tier-items:has(.sortable-ghost) { border-color: var(--accent); background: var(--accent-soft); }
+.board.dragging .gap .card.sortable-ghost {
+  flex: 1 1 100%; max-width: none; min-width: 0; height: 6px; padding: 0; border: 0; border-radius: 3px;
+  overflow: hidden; background: var(--accent); opacity: 1; outline: none;
+}
+.board.dragging .gap .card.sortable-ghost > * { display: none; }
 .board:not(.readonly):not(:has(.tier)) .gap .tier-items { min-height: 90px; border: 2px dashed var(--line); background: #fafbfc; margin-left: 0; }
 .board:not(.readonly):not(:has(.tier)) .gap .tier-items:not(:has(.card))::before { content: "Drag projects here — best at the top"; color: var(--muted); margin: auto; }
 .sortable-fallback { opacity: 0.9 !important; box-shadow: 0 6px 18px rgba(0,0,0,.18); }
@@ -113,7 +125,12 @@ th { font-weight: 600; color: var(--muted); font-size: 0.85rem; }
 .card .note-btn.has { opacity: 1; }
 .card.violating { box-shadow: 0 0 0 2px var(--err); }
 .card.highlight { box-shadow: 0 0 0 3px var(--accent); }
-.sortable-ghost { opacity: 0.35; }
+.sortable-ghost { opacity: 0.6; outline: 2px dashed var(--accent); outline-offset: 1px; }
+/* Greyed-out copy left at the dragged item's starting place (see TierBoard._start). It is
+   hidden ("unmoved") while dropping would leave the ranking as it was. */
+.drag-origin { opacity: 0.35; outline: 2px dashed var(--muted); outline-offset: 1px; pointer-events: none; }
+.drag-origin.unmoved { display: none !important; }
+.drag-origin .ctx, .drag-origin .gap-add { display: none !important; }
 .readonly .card, .readonly .tier-head { cursor: default; }
 
 .toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
