@@ -17,10 +17,30 @@
   <div class="flash warn">Finish the earlier steps first. <a href="/merge/{{ result.stage }}">Continue →</a></div>
   {% endif %}
 {% else %}
+  <form method="post" action="/merge/final/release" class="panel finalize {{ 'on' if ms.released }}">
+    <label>
+      <input type="checkbox" name="released" value="1" {{ 'checked' if ms.released }}
+             onchange="if (this.checked ? confirm('Finalize the list and release it to Team A and Team B? It stays locked until you uncheck this.') : confirm('Take the final list back from the teams so you can edit it?')) { this.form.submit(); } else { this.checked = !this.checked; }">
+      <b>Finalize</b> and release this list to Team A and Team B
+    </label>
+    <noscript><button>Save</button></noscript>
+    <div class="small muted">
+      {% if ms.released %}
+        Released {{ ms.final_released_at }} (UTC). Teams see it under <i>Final list</i>, without notes or their original ranks.
+        The list is locked while it's released. Uncheck to hide it from the teams and edit it again.
+      {% else %}
+        Teams see only the rank, title, mentor and your comment lines. Notes and original ranks stay hidden.
+        Uncheck later to take it back.
+      {% endif %}
+    </div>
+  </form>
+
   {% if stale %}
   <div class="flash warn">
     The rankings, decisions or placements have changed since this final list was generated.
-    {% if result.proposal %}
+    {% if ms.released %}
+      The teams are still seeing the list as it was finalized. Uncheck <b>Finalize</b> to regenerate or edit it.
+    {% elif result.proposal %}
       <form method="post" action="/merge/final/generate" class="inline"
             onsubmit="return confirm('Regenerate the final list from the merge? Your manual edits to the final list will be lost.')">
         <button>Regenerate from merge</button>
@@ -34,8 +54,10 @@
   <div class="toolbar">
     <a class="btn primary" href="/export/final.csv">Export CSV</a>
     <a class="btn" href="/export/snapshot.json">Download full snapshot (JSON)</a>
+    {% if not ms.released %}
     <button id="undo-btn" disabled>Undo</button>
-    {% if not stale and result.proposal %}
+    {% endif %}
+    {% if not stale and result.proposal and not ms.released %}
     <form method="post" action="/merge/final/generate" class="inline"
           onsubmit="return confirm('Throw away manual edits and regenerate from the merge? Your lines and comments are kept.')"><button>Reset to merged</button></form>
     {% endif %}
@@ -44,6 +66,9 @@
 
   <div class="final-layout">
     <div>
+      {% if ms.released %}
+      <p class="small muted" style="margin-top:0">🔒 Finalized — read-only while released to the teams.</p>
+      {% endif %}
       <p class="small muted" style="margin-top:0">
         <span class="pill a">A #n</span> / <span class="pill b">B #n</span> are each team's original rank.
         The colour stripe shows who ranked it: <span style="color:var(--a)">■</span> Team A only,

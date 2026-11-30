@@ -3,7 +3,7 @@
   <a href="/merge/compare" class="{{ 'current' if step == 'compare' }}">1. Compare<span class="st">see where the teams disagree</span></a>
   <a href="/merge/resolve" class="{{ 'current' if step == 'resolve' }} {{ steps.resolve }}">2. Resolve conflicts<span class="st">{{ {'done': '✓ done', 'todo': 'needs decisions', 'blocked': 'blocked'}[steps.resolve] }}</span></a>
   <a href="/merge/place" class="{{ 'current' if step == 'place' }} {{ steps.place }}">3. Place projects<span class="st">{{ {'done': '✓ all placed', 'todo': 'projects to place', 'blocked': 'after step 2'}[steps.place] }}</span></a>
-  <a href="/merge/final" class="{{ 'current' if step == 'final' }} {{ steps.final }}">4. Final list<span class="st">{{ {'done': '✓ generated', 'todo': 'ready to generate', 'blocked': 'after step 3'}[steps.final] }}</span></a>
+  <a href="/merge/final" class="{{ 'current' if step == 'final' }} {{ steps.final }}">4. Final list<span class="st">{{ {'released': '✓ finalized, visible to teams', 'done': '✓ generated', 'todo': 'ready to generate', 'blocked': 'after step 3'}[steps.final] }}</span></a>
 </div>
 {%- endmacro %}
 

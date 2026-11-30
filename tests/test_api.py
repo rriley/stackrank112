@@ -294,3 +294,53 @@ def test_final_list_divider_lines(app):
     # Regenerating from the merge keeps the lines.
     admin.post("/merge/final/generate")
     assert admin.get("/api/final").json()["breaks"] == saved
+
+
+def test_finalize_releases_final_list_to_teams(app):
+    admin = login(app, "admin")
+    upload(admin, "title,student_andrew_id,mentor_name,assigned\n"
+                  "X,x,M,both\nY,y,M,both\nZ,z,M,both\nW,w,Dr W,A\n")
+    a, b = login(app, "A"), login(app, "B")
+    va = save(a, [["x"], ["y"], ["w"], ["z"]])
+    a.post("/api/ranking/submit", json={"version": va})
+    vb = save(b, [["x"], ["y"], ["z"]])
+    b.post("/api/ranking/submit", json={"version": vb})
+
+    # Nothing to release before the final list exists.
+    assert "Generate the final list first" in admin.post("/merge/final/release", data={"released": "1"}).text
+    assert "released the final list yet" in a.get("/final").text
+    assert 'href="/final"' not in a.get("/rank").text
+
+    admin.post("/merge/final/generate")
+    final = admin.get("/api/final").json()
+    r = admin.put("/api/final", json={"tiers": final["tiers"], "version": final["version"],
+                                      "breaks": [{"id": "c1", "label": "Honors cutoff", "after": 2}]})
+    v = r.json()["version"]
+    assert "released the final list yet" in b.get("/final").text
+
+    # Finalize: both teams see the list and the comment line; notes stay hidden.
+    admin.post("/merge/final/release", data={"released": "1"})
+    assert admin.get("/api/final").json()["released"] is True
+    for team in (a, b):
+        page = team.get("/final").text
+        assert 'href="/final"' in team.get("/rank").text
+        assert page.index(">X<") < page.index(">Y<") < page.index("Honors cutoff") < page.index(">W<") < page.index(">Z<")
+        assert "Dr W" in page
+    assert admin.get("/final", follow_redirects=False).headers["location"] == "/login"
+
+    # While finalized, the list is locked: no edits, no regenerating.
+    r = admin.put("/api/final", json={"tiers": final["tiers"][::-1], "version": v, "breaks": []})
+    assert r.status_code == 409 and "finalized" in r.json()["detail"]
+    assert "Uncheck" in admin.post("/merge/final/generate").text
+    assert admin.get("/api/final").json()["tiers"] == final["tiers"]
+
+    # Unchecking hides it from the teams and unlocks editing.
+    admin.post("/merge/final/release", data={})
+    assert "released the final list yet" in a.get("/final").text
+    r = admin.put("/api/final", json={"tiers": final["tiers"][::-1], "version": v, "breaks": []})
+    assert r.status_code == 200
+
+    # Re-uploading the projects withdraws the release.
+    admin.post("/merge/final/release", data={"released": "1"})
+    upload(admin, "title,student_andrew_id,mentor_name,assigned\nQ,q,M,both\n", confirm="RESET")
+    assert "released the final list yet" in a.get("/final").text

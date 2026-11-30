@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS merge_state (
     final_tiers_json TEXT,
     final_breaks_json TEXT NOT NULL DEFAULT '[]',  -- [{"id", "label", "after"}]
     final_source_hash TEXT,
-    final_version INTEGER NOT NULL DEFAULT 0
+    final_version INTEGER NOT NULL DEFAULT 0,
+    final_released_at TEXT         -- set while the final list is released to the teams
 );
 INSERT OR IGNORE INTO rankings (team) VALUES ('A'), ('B');
 INSERT OR IGNORE INTO merge_state (id) VALUES (1);
@@ -74,10 +75,19 @@ class MergeState:
     final_breaks: list[dict]  # divider lines: {"id", "label", "after": number of ranks above}
     final_source_hash: str | None
     final_version: int
+    final_released_at: str | None  # None while the teams can't see the final list
+
+    @property
+    def released(self) -> bool:
+        return self.final_released_at is not None and self.final_tiers is not None
 
 
 class VersionConflict(Exception):
     pass
+
+
+class FinalReleased(Exception):
+    """The final list is released to the teams, so it can't be changed."""
 
 
 def _now() -> str:
@@ -100,6 +110,8 @@ class Store:
             if "layout_json" not in mcols:
                 conn.execute("ALTER TABLE merge_state ADD COLUMN layout_json TEXT")
                 conn.execute("ALTER TABLE merge_state ADD COLUMN layout_version INTEGER NOT NULL DEFAULT 0")
+            if "final_released_at" not in mcols:
+                conn.execute("ALTER TABLE merge_state ADD COLUMN final_released_at TEXT")
             conn.commit()
         finally:
             conn.close()
@@ -147,7 +159,8 @@ class Store:
         )
         c.execute(
             "UPDATE merge_state SET decisions_json='{}', layout_json=NULL, layout_version=layout_version+1, "
-            "final_tiers_json=NULL, final_source_hash=NULL, final_version=final_version+1"
+            "final_tiers_json=NULL, final_source_hash=NULL, final_version=final_version+1, "
+            "final_released_at=NULL"
         )
 
     # ------------------------------------------------------------ rankings
@@ -227,6 +240,7 @@ class Store:
             final_breaks=json.loads(r["final_breaks_json"] or "[]"),
             final_source_hash=r["final_source_hash"],
             final_version=r["final_version"],
+            final_released_at=r["final_released_at"],
         )
 
     def _update_dict(self, column: str, key: str, value: object | None) -> None:
@@ -267,6 +281,8 @@ class Store:
         """Store the final list. version=None forces (used by 'generate').
         breaks=None keeps the existing divider lines (clamped to the new length)."""
         with self.tx() as c:
+            if c.execute("SELECT final_released_at FROM merge_state WHERE id=1").fetchone()[0] is not None:
+                raise FinalReleased()
             if breaks is None:
                 old = json.loads(c.execute("SELECT final_breaks_json FROM merge_state WHERE id=1").fetchone()[0])
                 breaks = [{**b, "after": min(int(b["after"]), len(tiers))} for b in old]
@@ -288,5 +304,19 @@ class Store:
         with self.tx() as c:
             c.execute(
                 "UPDATE merge_state SET final_tiers_json=NULL, final_source_hash=NULL, "
-                "final_version=final_version+1 WHERE id=1"
+                "final_version=final_version+1, final_released_at=NULL WHERE id=1"
             )
+
+    def set_released(self, released: bool) -> bool:
+        """Release the final list to the teams, or take it back. Returns False if
+        there's no final list to release."""
+        with self.tx() as c:
+            if released:
+                cur = c.execute(
+                    "UPDATE merge_state SET final_released_at=COALESCE(final_released_at, ?) "
+                    "WHERE id=1 AND final_tiers_json IS NOT NULL",
+                    (_now(),),
+                )
+                return cur.rowcount == 1
+            c.execute("UPDATE merge_state SET final_released_at=NULL WHERE id=1")
+            return True

@@ -40,9 +40,10 @@ const board = new TierBoard({
   root: document.getElementById("board"),
   renderCard: card,
   breaks: true,
+  readOnly: !!DATA.released,
   onChange: (nextTiers, _unranked, nextBreaks) => {
     history.push({ tiers, breaks });
-    undoBtn.disabled = false;
+    if (undoBtn) undoBtn.disabled = false;
     tiers = nextTiers;
     breaks = nextBreaks;
     save();
@@ -122,6 +123,8 @@ async function flush() {
     document.querySelectorAll("#board .card").forEach((c) => c.classList.toggle("violating", violating.has(c.dataset.pid)));
     if (pending) return flush();
     statusEl.textContent = "All changes saved";
+  } else if (res.status === 409 && !res.data?.tiers) {
+    location.reload(); // finalized in another tab: show the locked page
   } else if (res.status === 409) {
     pending = null;
     load(res.data);
@@ -143,10 +146,10 @@ function load(d) {
   statusEl.textContent = "All changes saved";
 }
 
-undoBtn.addEventListener("click", () => {
+undoBtn?.addEventListener("click", () => {
   if (!history.length) return;
   ({ tiers, breaks } = history.pop());
-  undoBtn.disabled = history.length === 0;
+  if (undoBtn) undoBtn.disabled = history.length === 0;
   board.setState(tiers, [], breaks);
   save();
 });

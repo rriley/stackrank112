@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Final list · Stack Rank{% endblock %}
+{% block content %}
+<h1>Final list</h1>
+{% if rows is none %}
+  <div class="flash info">The admin hasn't released the final list yet. Check back later.</div>
+{% else %}
+  <p class="muted">The merged ranking of all projects from both teams, best at the top. Projects on the same row are tied.
+    <span class="small">Released {{ released_at }} (UTC).</span></p>
+  <div class="final-view readonly">
+    {% for row in rows %}
+      {% if row.kind == "break" %}
+        <div class="break-row"><span class="break-line"></span>{% if row.label %}<span class="break-label">{{ row.label }}</span><span class="break-line"></span>{% endif %}</div>
+      {% else %}
+        <div class="tier">
+          <div class="tier-head"><span>{{ row.rank }}</span></div>
+          <div class="tier-items">
+            {% for p in row.projects %}
+              <div class="card src-{{ p.assigned }}">
+                <div class="t">{{ p.title }}</div>
+                <div class="m">{{ p.andrew_id }}{% if p.mentor %} · {{ p.mentor }}{% endif %}</div>
+              </div>
+            {% endfor %}
+          </div>
+        </div>
+      {% endif %}
+    {% endfor %}
+  </div>
+{% endif %}
+{% endblock %}

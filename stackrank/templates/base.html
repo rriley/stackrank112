@@ -15,6 +15,7 @@
       <a href="/merge/compare">Merge</a>
     {% elif role in ("A", "B") %}
       <a href="/rank">Our ranking</a>
+      {% if final_released %}<a href="/final">Final list</a>{% endif %}
     {% endif %}
   </nav>
   {% if role %}

@@ -20,7 +20,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from . import merge as M
 from .auth import ROLE_LABELS, LoginRequired, api_role, current_role, load_passcodes, match_passcode, page_role
 from .csvio import CsvError, export_final, parse_projects
-from .db import Project, Store, VersionConflict
+from .db import FinalReleased, Project, Store, VersionConflict
 
 HERE = Path(__file__).parent
 TEAMS = ("A", "B")
@@ -104,7 +104,8 @@ def create_app(
         return templates.TemplateResponse(
             request,
             name,
-            {"role": role, "role_label": ROLE_LABELS.get(role or "", ""), "flashes": flashes, **ctx},
+            {"role": role, "role_label": ROLE_LABELS.get(role or "", ""), "flashes": flashes,
+             "final_released": store.merge_state().released, **ctx},
         )
 
     def redirect(url: str) -> RedirectResponse:
@@ -164,7 +165,8 @@ def create_app(
         return {
             "resolve": "done" if res.consensus.complete else "todo",
             "place": "done" if res.proposal is not None else ("todo" if res.consensus.complete else "blocked"),
-            "final": "done" if ctx["ms"].final_tiers else ("todo" if res.proposal is not None else "blocked"),
+            "final": ("released" if ctx["ms"].released else "done") if ctx["ms"].final_tiers
+                     else ("todo" if res.proposal is not None else "blocked"),
         }
 
     def violations_json(final: list[list[str]], ctx: dict) -> list[dict]:
@@ -282,6 +284,25 @@ def create_app(
         items = {p.id: {"id": p.id, "title": p.title, "mentor": p.mentor,
                         "anchor": p.assigned == "both"} for p in mine}
         return render(request, "rank.html", team=role, data={"items": items, "team": role})
+
+    @app.get("/final")
+    def team_final(request: Request, _: str = Depends(page_role(*TEAMS))) -> Response:
+        ms = store.merge_state()
+        if not ms.released:
+            return render(request, "team_final.html", rows=None)
+        projects = project_map()
+        ranks = M.competition_ranks(ms.final_tiers)
+        # Interleave divider lines (by position, then stored order) with the ranks.
+        rows: list[dict] = []
+        breaks = sorted(enumerate(ms.final_breaks), key=lambda ib: (ib[1]["after"], ib[0]))
+        k = 0
+        for i, tier in enumerate(ms.final_tiers + [[]]):
+            while k < len(breaks) and breaks[k][1]["after"] <= i:
+                rows.append({"kind": "break", "label": breaks[k][1]["label"]})
+                k += 1
+            if tier:
+                rows.append({"kind": "tier", "rank": ranks[tier[0]], "projects": [projects[p] for p in tier]})
+        return render(request, "team_final.html", rows=rows, released_at=ms.final_released_at)
 
     @app.get("/api/ranking")
     def get_ranking(role: str = Depends(api_role(*TEAMS))) -> dict:
@@ -479,7 +500,7 @@ def create_app(
             for pid, p in projects.items()
         }
         return render(request, "merge_final.html", step="final", steps=step_status(ctx), stale=stale,
-                      data={"items": items}, **ctx)
+                      data={"items": items, "released": ms.released}, **ctx)
 
     @app.post("/merge/final/generate")
     def merge_final_generate(request: Request, _: str = Depends(api_role("admin"))) -> Response:
@@ -490,7 +511,11 @@ def create_app(
         if res.proposal is None:
             flash(request, "Finish resolving conflicts and place every project first.", "error")
             return redirect(f"/merge/{res.stage}")
-        store.save_final(res.proposal, ctx["source_hash"], None)
+        try:
+            store.save_final(res.proposal, ctx["source_hash"], None)
+        except FinalReleased:
+            flash(request, "The final list is finalized. Uncheck “Finalize” before regenerating it.", "error")
+            return redirect("/merge/final")
         flash(request, "Final list generated from the merge. You can now fine-tune it by dragging.", "ok")
         return redirect("/merge/final")
 
@@ -500,7 +525,7 @@ def create_app(
         ms = ctx["ms"]
         final = ms.final_tiers or []
         return {"tiers": final, "breaks": ms.final_breaks, "version": ms.final_version,
-                "violations": violations_json(final, ctx)}
+                "released": ms.released, "violations": violations_json(final, ctx)}
 
     @app.put("/api/final")
     def put_final(body: FinalIn, _: str = Depends(api_role("admin"))) -> Response:
@@ -524,9 +549,26 @@ def create_app(
             ms = store.merge_state()
             final = ms.final_tiers or []
             return JSONResponse({"conflict": True, "tiers": final, "breaks": ms.final_breaks,
-                                 "version": ms.final_version, "violations": violations_json(final, ctx)},
+                                 "version": ms.final_version, "released": ms.released,
+                                 "violations": violations_json(final, ctx)},
                                 status_code=409)
+        except FinalReleased:
+            raise HTTPException(409, "The final list is finalized. Uncheck “Finalize” to edit it.")
         return JSONResponse({"version": version, "breaks": breaks, "violations": violations_json(tiers, ctx)})
+
+    @app.post("/merge/final/release")
+    def merge_final_release(
+        request: Request, released: str = Form(""), _: str = Depends(api_role("admin"))
+    ) -> Response:
+        if released:
+            if not store.set_released(True):
+                flash(request, "Generate the final list first.", "error")
+            else:
+                flash(request, "The final list is finalized and Team A and Team B can now see it.", "ok")
+        else:
+            store.set_released(False)
+            flash(request, "The final list is no longer visible to the teams, and you can edit it again.", "ok")
+        return redirect("/merge/final")
 
     # ----------------------------------------------------------- export
 
