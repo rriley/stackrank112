@@ -1,0 +1,12 @@
+.venv/
+.git/
+__pycache__/
+.pytest_cache/
+*.db
+*.db-*
+.env
+compose.yaml
+docker-compose.yml
+tests/
+samples/
+docker-data/

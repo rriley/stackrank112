@@ -4,3 +4,6 @@ __pycache__/
 *.db-journal
 .pytest_cache/
 .env
+compose.yaml
+docker-compose.yml
+docker-data/

@@ -19,6 +19,16 @@ The app reads `.env` from the directory it's started in. Real environment variab
 | `STACKRANK_DB` | Path to the SQLite file (default `./stackrank.db`). |
 | `STACKRANK_HTTPS_ONLY=1` | Sends the cookie over HTTPS only. Set it when running behind a TLS proxy. |
 
+### Docker Compose
+
+```bash
+cp compose.sample.yaml compose.yaml   # then adjust ports etc. if needed
+cp .env.sample .env                   # then fill in the passcodes and secret key
+docker compose up -d --build
+```
+
+The database is stored on the host in `./docker-data/stackrank.db` (mounted at `/data` in the container); `STACKRANK_DB` in `.env` is ignored here. The app runs as `PUID`/`PGID` (default 1000:1000) and owns `./docker-data`; set them in `compose.yaml` to your own `id -u`/`id -g` if they differ. The sample publishes port 8000 on `127.0.0.1` only, so put a reverse proxy in front or change the port mapping. Generated passcodes show up in `docker compose logs`. `compose.yaml` and `docker-data/` are git-ignored.
+
 Run it behind HTTPS (for example Caddy or nginx) if it's reachable outside a trusted network.
 
 ## Workflow

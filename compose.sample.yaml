@@ -1,0 +1,31 @@
+# Sample Docker Compose file for Stack Rank Merge.
+#
+# Copy it to compose.yaml and adjust as needed:
+#   cp compose.sample.yaml compose.yaml
+#   cp .env.sample .env        # fill in passcodes and secret key
+#   docker compose up -d --build
+#
+# compose.yaml and .env are git-ignored, so local edits stay local.
+
+services:
+  stackrank:
+    build: .
+    image: stackrank:latest
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # The database must live in the mounted directory below; this overrides STACKRANK_DB from .env.
+      STACKRANK_DB: /data/stackrank.db
+      # The app runs as this user and group, and owns ./docker-data. Set them to your
+      # host user's IDs (`id -u`, `id -g`) so you can read and back up the data.
+      PUID: "1000"
+      PGID: "1000"
+    ports:
+      # Bound to localhost only. Put an HTTPS reverse proxy (Caddy, nginx) in front,
+      # set STACKRANK_HTTPS_ONLY=1 in .env, or change to "8000:8000" on a trusted network.
+      - "127.0.0.1:8000:8000"
+    volumes:
+      # The SQLite database is stored on the host in ./docker-data.
+      - ./docker-data:/data
