@@ -158,6 +158,7 @@ def create_app(
             "unranked": [pid for pid in projects if pid in mine and pid not in ranked],
             "notes": r.notes,
             "titles": {pid: projects[pid].title for pid in mine},
+            "anchors": [pid for pid in projects if pid in mine and projects[pid].assigned == "both"],
             "updated_at": r.updated_at,
         }
 
@@ -295,6 +296,24 @@ def create_app(
             flash(request, "Everything was reset.", "ok")
         return redirect("/admin")
 
+    @app.post("/admin/assign/{pid}")
+    def assign(request: Request, pid: str, assigned: str = Form(...), _: str = Depends(api_role("admin"))) -> Response:
+        if assigned not in ("A", "B", "both"):
+            raise HTTPException(400, "assigned must be A, B or both")
+        changes = store.set_assignment(pid, assigned)
+        if changes is None:
+            raise HTTPException(404, "No such project")
+        if changes:
+            who = {"A": "Team A only", "B": "Team B only", "both": "both teams"}[assigned]
+            notes = []
+            for t, what in changes.items():
+                if what == "added, unlocked":
+                    notes.append(f"{ROLE_LABELS[t]} was unlocked so they can rank it.")
+                elif what == "removed":
+                    notes.append(f"It was taken out of {ROLE_LABELS[t]}'s ranking.")
+            flash(request, " ".join([f"“{project_map()[pid].title}” is now ranked by {who}.", *notes]), "ok")
+        return redirect("/admin")
+
     @app.post("/admin/unlock/{team}")
     def unlock(request: Request, team: str, _: str = Depends(api_role("admin"))) -> Response:
         if team not in TEAMS:
@@ -340,6 +359,8 @@ def create_app(
     @app.put("/api/ranking")
     def put_ranking(body: TiersIn, role: str = Depends(api_role(*TEAMS))) -> Response:
         projects = project_map()
+        if body.version != store.ranking(role).version:  # stale client, e.g. the admin changed its projects
+            return JSONResponse({"conflict": True, **ranking_payload(role, projects)}, status_code=409)
         try:
             tiers = M.validate_tiers(body.tiers, team_pids(projects, role))
         except ValueError as e:

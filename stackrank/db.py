@@ -177,6 +177,52 @@ class Store:
             )
             self._reset_rankings(c)
 
+    def set_assignment(self, pid: str, assigned: str) -> dict[str, str] | None:
+        """Change which team(s) rank a project, keeping existing rankings.
+
+        A team that loses the project has it taken out of its tiers (and notes);
+        a team that gains it sees it as unranked, and is moved back to draft if it
+        had submitted. Returns {team: what happened} for each affected team, or
+        None if the project doesn't exist."""
+        with self.tx() as c:
+            r = c.execute("SELECT title, assigned FROM projects WHERE id=?", (pid,)).fetchone()
+            if r is None:
+                return None
+            title, old = r["title"], r["assigned"]
+            if old == assigned:
+                return {}
+            c.execute("UPDATE projects SET assigned=? WHERE id=?", (assigned, pid))
+            before = {t for t in ("A", "B") if old in (t, "both")}
+            after = {t for t in ("A", "B") if assigned in (t, "both")}
+            changes: dict[str, str] = {}
+            for team in sorted(before | after):
+                other = "B" if team == "A" else "A"
+                row = c.execute("SELECT tiers_json, notes_json, status FROM rankings WHERE team=?", (team,)).fetchone()
+                tiers, notes, status = json.loads(row["tiers_json"]), json.loads(row["notes_json"]), row["status"]
+                if team not in after:
+                    tiers = [kept for t in tiers if (kept := [p for p in t if p != pid])]
+                    notes.pop(pid, None)
+                    changes[team] = "removed"
+                    event = f"Admin removed “{title}” (now ranked only by Team {other})"
+                elif team not in before:
+                    if status == "submitted":
+                        status = "draft"
+                        changes[team] = "added, unlocked"
+                    else:
+                        changes[team] = "added"
+                    event = f"Admin added “{title}” (also ranked by Team {other})"
+                else:  # still ranked by this team; only its shared flag changed
+                    changes[team] = "shared" if assigned == "both" else "no longer shared"
+                    event = (f"Admin shared “{title}” with Team {other}" if assigned == "both"
+                             else f"Admin made “{title}” Team {team} only")
+                c.execute(
+                    "UPDATE rankings SET tiers_json=?, notes_json=?, status=?, version=version+1, updated_at=? "
+                    "WHERE team=?",
+                    (json.dumps(tiers), json.dumps(notes), status, _now(), team),
+                )
+                self._snapshot(c, team, event)
+            return changes
+
     def reset_all(self) -> None:
         with self.tx() as c:
             c.execute("DELETE FROM projects")

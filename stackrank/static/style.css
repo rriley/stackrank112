@@ -264,3 +264,7 @@ form.inline { display: inline; }
 #history-wrap .snap-list { border: none; padding: 0; margin-top: 8px; }
 .snap-note { font-size: 0.78rem; margin-top: 4px; white-space: pre-wrap; color: var(--ink); background: var(--bg); border-radius: 4px; padding: 3px 6px; }
 .snap-banner .pill { vertical-align: middle; }
+select.assign { font-size: 0.8rem; font-weight: 600; padding: 2px 6px; border-radius: 999px; }
+select.assign.a { background: var(--a-soft); color: var(--a); }
+select.assign.b { background: var(--b-soft); color: var(--b); }
+select.assign.both { background: var(--anchor-soft); color: var(--anchor); }

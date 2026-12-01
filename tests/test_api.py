@@ -418,3 +418,48 @@ def test_root_path_prefixes_links_redirects_and_cookie(tmp_path, raw):
 def test_no_root_path_by_default(app):
     page = TestClient(app).get("/login").text
     assert 'href="/static/style.css"' in page and 'data-base=""' in page
+
+
+def test_admin_changes_project_assignment(app):
+    admin = login(app, "admin")
+    upload(admin)
+    a, b = login(app, "A"), login(app, "B")
+
+    def submit_all(client):
+        d = client.get("/api/ranking").json()
+        save(client, d["tiers"] + [[p] for p in d["unranked"]])
+        v = client.get("/api/ranking").json()["version"]
+        assert client.post("/api/ranking/submit", json={"version": v}).status_code == 200
+
+    submit_all(a)
+    submit_all(b)
+    da = a.get("/api/ranking").json()
+    a_only = next(p for t in da["tiers"] for p in t if p not in da["anchors"])
+    stale_version = da["version"]
+
+    # A-only -> both: A keeps its ranking (now marked shared); B must rank it and is unlocked.
+    r = admin.post(f"/admin/assign/{a_only}", data={"assigned": "both"})
+    assert "Team B was unlocked" in r.text
+    da2, db2 = a.get("/api/ranking").json(), b.get("/api/ranking").json()
+    assert da2["status"] == "submitted" and da2["tiers"] == da["tiers"] and a_only in da2["anchors"]
+    assert da2["version"] > stale_version
+    assert db2["status"] == "draft" and db2["unranked"] == [a_only]
+    assert b.get("/api/snapshots").json()["snapshots"][0]["event"].startswith("Admin added")
+    submit_all(b)
+
+    # both -> B: it leaves A's ranking (and A's note) and A stays submitted.
+    admin.post(f"/admin/unlock/A")
+    a.put("/api/ranking/note", json={"pid": a_only, "note": "hi"})
+    admin.post(f"/admin/assign/{a_only}", data={"assigned": "B"})
+    da3 = a.get("/api/ranking").json()
+    assert a_only not in {p for t in da3["tiers"] for p in t} and a_only not in da3["notes"]
+    assert all(da3["tiers"])  # no empty tier left behind
+    assert a_only not in da3["titles"]
+
+    # A stale client save gets a 409 with fresh data, not a 400.
+    r = a.put("/api/ranking", json={"tiers": da["tiers"], "version": stale_version})
+    assert r.status_code == 409 and a_only not in r.json()["titles"]
+
+    assert admin.post(f"/admin/assign/{a_only}", data={"assigned": "C"}).status_code == 400
+    assert admin.post("/admin/assign/nope", data={"assigned": "A"}).status_code == 404
+    assert a.post(f"/admin/assign/{a_only}", data={"assigned": "A"}).status_code == 403

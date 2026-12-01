@@ -58,8 +58,9 @@
   </form>
 
   {% if projects %}
-  <details>
+  <details open>
     <summary>{{ projects|length }} projects</summary>
+    <p class="small muted">Change <b>Ranked by</b> at any time; existing rankings are kept. A team that gains a project gets it as unranked (and is unlocked if they had submitted); a team that loses one has it taken out of their ranking.</p>
     <table>
       <tr><th>Title</th><th>Andrew ID</th><th>Mentor</th><th>Ranked by</th></tr>
       {% for p in projects %}
@@ -67,7 +68,16 @@
         <td>{{ p.title }}</td>
         <td><code>{{ p.andrew_id }}</code></td>
         <td class="small">{{ p.mentor }}</td>
-        <td><span class="pill {{ p.assigned|lower }}">{{ {"A": "Team A", "B": "Team B", "both": "Both"}[p.assigned] }}</span></td>
+        <td>
+          <form method="post" action="{{ base }}/admin/assign/{{ p.id }}" class="inline">
+            <select name="assigned" class="assign {{ p.assigned|lower }}" data-was="{{ p.assigned }}"
+                    data-title="{{ p.title }}" onchange="confirmAssign(this)">
+              {% for v, label in [("A", "Team A"), ("B", "Team B"), ("both", "Both")] %}
+              <option value="{{ v }}" {% if v == p.assigned %}selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+            </select>
+          </form>
+        </td>
       </tr>
       {% endfor %}
     </table>
@@ -87,4 +97,17 @@
     <button class="danger">Reset everything</button>
   </form>
 </div>
+<script>
+  function confirmAssign(sel) {
+    const was = sel.dataset.was, now = sel.value;
+    const teams = (v) => (v === "both" ? ["A", "B"] : [v]);
+    const lost = teams(was).filter((t) => !teams(now).includes(t));
+    const gained = teams(now).filter((t) => !teams(was).includes(t));
+    const lines = [`Change who ranks “${sel.dataset.title}”?`];
+    for (const t of lost) lines.push(`• It will be taken out of Team ${t}'s ranking (along with any note).`);
+    for (const t of gained) lines.push(`• Team ${t} will need to rank it (unlocking them if they've submitted).`);
+    if (confirm(lines.join("\n"))) sel.form.submit();
+    else sel.value = was;
+  }
+</script>
 {% endblock %}

@@ -65,7 +65,15 @@ function refreshChrome() {
 }
 
 function apply(data) {
-  for (const [pid, title] of Object.entries(data.titles || {})) if (items[pid]) items[pid].title = title;
+  // The admin added or removed one of our projects: the page's item list is stale.
+  const pids = Object.keys(data.titles || {});
+  if (pids.length !== Object.keys(items).length || pids.some((pid) => !items[pid])) {
+    location.reload();
+    return;
+  }
+  for (const [pid, title] of Object.entries(data.titles || {})) items[pid].title = title;
+  const anchors = new Set(data.anchors || []);
+  for (const pid of pids) items[pid].anchor = anchors.has(pid);
   state = {
     version: data.version,
     tiers: data.tiers,
