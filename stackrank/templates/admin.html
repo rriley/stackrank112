@@ -91,6 +91,23 @@
 </div>
 
 <div class="panel">
+  <h2 style="margin-top:0">Backup</h2>
+  <p class="small muted">The backup file holds everything: projects, both teams' rankings, notes and history, and all merge work. Its name includes the time it was made (UTC).</p>
+  <p><a class="btn" href="{{ base }}/admin/backup.json">Download backup</a></p>
+  <form method="post" action="{{ base }}/admin/restore" enctype="multipart/form-data"
+        onsubmit="return confirm('Replace everything with the contents of this backup?')">
+    <b>Restore from a backup</b>
+    <p class="small muted">Restoring replaces all current data with the backup's.</p>
+    <input type="file" name="file" accept=".json,application/json" required>
+    {% if projects or started %}
+      <p class="small" style="color:var(--err)">This erases the current projects, rankings, history and merge work. Type <b>RESTORE</b> to confirm:
+        <input type="text" name="confirm" size="8"></p>
+    {% endif %}
+    <button type="submit">Restore</button>
+  </form>
+</div>
+
+<div class="panel">
   <h2 style="margin-top:0">Danger zone</h2>
   <form method="post" action="{{ base }}/admin/reset" onsubmit="return confirm('Erase all projects, rankings and merge work?')">
     Type <b>RESET</b> to erase everything: <input type="text" name="confirm" size="8">

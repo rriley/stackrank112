@@ -1,5 +1,7 @@
 import csv
 import io
+import json
+import re
 from pathlib import Path
 
 import pytest
@@ -463,3 +465,48 @@ def test_admin_changes_project_assignment(app):
     assert admin.post(f"/admin/assign/{a_only}", data={"assigned": "C"}).status_code == 400
     assert admin.post("/admin/assign/nope", data={"assigned": "A"}).status_code == 404
     assert a.post(f"/admin/assign/{a_only}", data={"assigned": "A"}).status_code == 403
+
+
+def test_backup_and_restore(app):
+    admin = login(app, "admin")
+    upload(admin)
+    a = login(app, "A")
+    va = save(a, [["p01", "p07"], ["p02"]])
+    a.put("/api/ranking/note", json={"pid": "p02", "note": "great demo"})
+    admin.post("/admin/assign/p07", data={"assigned": "both"})
+
+    r = admin.get("/admin/backup.json")
+    assert r.status_code == 200
+    assert re.fullmatch(r'attachment; filename="stackrank-backup-\d{4}-\d\d-\d\d_\d{6}Z\.json"',
+                        r.headers["content-disposition"])
+    backup = r.content
+    before = app.state.store.export_all()
+    assert login(app, "B").get("/admin/backup.json").status_code == 403
+
+    # Change things after the backup, then restore it.
+    upload(admin, confirm="RESET")
+    assert a.get("/api/ranking").json()["tiers"] == []
+
+    def restore(content, confirm="RESTORE"):
+        return admin.post("/admin/restore", files={"file": ("b.json", content, "application/json")},
+                          data={"confirm": confirm})
+
+    assert "Type RESTORE" in restore(backup, confirm="").text
+    assert "Restored the backup" in restore(backup).text
+    after = app.state.store.export_all()
+    ranking = a.get("/api/ranking").json()
+    assert ranking["tiers"] == [["p01", "p07"], ["p02"]]
+    assert ranking["version"] > va  # pages left open see a newer version and reload
+    strip = lambda d: {k: [{c: v for c, v in row.items() if "version" not in c} for row in d[k]]
+                       for k in ("projects", "rankings", "merge_state", "snapshots")}
+    assert strip(after) == strip(before)
+    # A stale client can't overwrite the restored ranking.
+    assert a.put("/api/ranking", json={"tiers": [], "version": va}).status_code == 409
+
+    # Bad files are rejected and change nothing.
+    assert "isn&#39;t valid JSON" in restore(b"nope").text
+    assert "isn&#39;t a Stack Rank backup" in restore(b'{"a": 1}').text
+    broken = json.loads(backup)
+    broken["projects"].append({"id": "zz", "title": "X", "assigned": "C", "ord": 99})
+    assert "Restore failed, nothing was changed" in restore(json.dumps(broken)).text
+    assert app.state.store.export_all()["projects"] == after["projects"]

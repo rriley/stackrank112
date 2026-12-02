@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 from dataclasses import asdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from . import merge as M
 from .auth import ROLE_LABELS, LoginRequired, api_role, current_role, load_passcodes, match_passcode, page_role
 from .csvio import CsvError, export_final, parse_projects
-from .db import FinalReleased, Project, Store, VersionConflict
+from .db import BackupError, FinalReleased, Project, Store, VersionConflict
 
 HERE = Path(__file__).parent
 TEAMS = ("A", "B")
@@ -294,6 +295,35 @@ def create_app(
         else:
             store.reset_all()
             flash(request, "Everything was reset.", "ok")
+        return redirect("/admin")
+
+    @app.get("/admin/backup.json")
+    def backup(_: str = Depends(api_role("admin"))) -> Response:
+        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H%M%SZ")
+        return Response(json.dumps(store.export_all(), indent=2, ensure_ascii=False), media_type="application/json",
+                        headers={"Content-Disposition": f'attachment; filename="stackrank-backup-{stamp}.json"'})
+
+    @app.post("/admin/restore")
+    async def restore(
+        request: Request, file: UploadFile, confirm: str = Form(""), _: str = Depends(api_role("admin"))
+    ) -> Response:
+        if (store.projects() or store.any_ranking_started()) and confirm != "RESTORE":
+            flash(request, "Type RESTORE to replace everything with the backup.", "error")
+            return redirect("/admin")
+        raw = await file.read()
+        try:
+            data = json.loads(raw.decode("utf-8-sig"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            flash(request, "That file isn't valid JSON.", "error")
+            return redirect("/admin")
+        try:
+            counts = store.import_all(data)
+        except BackupError as e:
+            flash(request, f"Restore failed, nothing was changed. {e}", "error")
+            return redirect("/admin")
+        when = data.get("exported_at") or "an unknown time"
+        flash(request, f"Restored the backup from {when}: {counts['projects']} projects and "
+                       f"{counts['snapshots']} history snapshots.", "ok")
         return redirect("/admin")
 
     @app.post("/admin/assign/{pid}")

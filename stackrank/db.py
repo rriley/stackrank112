@@ -121,6 +121,15 @@ class FinalReleased(Exception):
     """The final list is released to the teams, so it can't be changed."""
 
 
+class BackupError(Exception):
+    """A backup file couldn't be restored."""
+
+
+BACKUP_FORMAT = "stackrank-backup"
+BACKUP_VERSION = 1
+BACKUP_TABLES = ("projects", "rankings", "merge_state", "snapshots")
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -240,6 +249,81 @@ class Store:
             "final_tiers_json=NULL, final_source_hash=NULL, final_version=final_version+1, "
             "final_released_at=NULL"
         )
+
+    # -------------------------------------------------------------- backup
+    def export_all(self) -> dict:
+        """Every table, row for row. Columns ending in _json are stored decoded
+        (under the name without the suffix) so the file is readable."""
+        out: dict = {"format": BACKUP_FORMAT, "version": BACKUP_VERSION, "exported_at": _now()}
+        with self.tx() as c:
+            for table in BACKUP_TABLES:
+                rows = []
+                for r in c.execute(f"SELECT * FROM {table} ORDER BY rowid"):
+                    row = {}
+                    for k in r.keys():
+                        if k.endswith("_json"):
+                            row[k[:-5]] = json.loads(r[k]) if r[k] is not None else None
+                        else:
+                            row[k] = r[k]
+                    rows.append(row)
+                out[table] = rows
+        return out
+
+    def import_all(self, data: object) -> dict[str, int]:
+        """Replace everything with the contents of a backup from export_all.
+        All or nothing: on any error the database is left unchanged.
+        Returns the number of rows restored per table."""
+        if not isinstance(data, dict) or data.get("format") != BACKUP_FORMAT:
+            raise BackupError("This isn't a Stack Rank backup file.")
+        if data.get("version") != BACKUP_VERSION:
+            raise BackupError(f"Unsupported backup version {data.get('version')!r}.")
+        for table in BACKUP_TABLES:
+            if not isinstance(data.get(table), list) or not all(isinstance(r, dict) for r in data[table]):
+                raise BackupError(f"“{table}” is missing or malformed.")
+        if sorted(r.get("team") for r in data["rankings"]) != ["A", "B"]:
+            raise BackupError("The backup must have exactly one ranking for each team.")
+        if len(data["merge_state"]) != 1:
+            raise BackupError("The backup must have exactly one merge state.")
+        counts: dict[str, int] = {}
+        try:
+            with self.tx() as c:
+                # Version counters keep rising past both the old and the restored
+                # values, so a page left open from before the restore gets a
+                # conflict instead of silently overwriting the restored data.
+                old_versions = c.execute(
+                    "SELECT (SELECT MAX(version) FROM rankings), layout_version, final_version "
+                    "FROM merge_state WHERE id=1"
+                ).fetchone()
+                for table in BACKUP_TABLES:
+                    c.execute(f"DELETE FROM {table}")
+                    cols = [r[1] for r in c.execute(f"PRAGMA table_info({table})")]
+                    for row in data[table]:
+                        names, values = [], []
+                        for col in cols:
+                            key = col[:-5] if col.endswith("_json") else col
+                            if key not in row:
+                                continue  # let the column default apply
+                            v = row[key]
+                            if col.endswith("_json"):
+                                v = None if v is None else json.dumps(v)
+                            elif isinstance(v, (dict, list)):
+                                raise BackupError(f"Unexpected value for {table}.{col}.")
+                            names.append(col)
+                            values.append(v)
+                        c.execute(
+                            f"INSERT INTO {table} ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})",
+                            values,
+                        )
+                    counts[table] = len(data[table])
+                bump = max(v or 0 for v in old_versions) + 1
+                c.execute("UPDATE rankings SET version=version+?", (bump,))
+                c.execute(
+                    "UPDATE merge_state SET layout_version=layout_version+?, final_version=final_version+?",
+                    (bump, bump),
+                )
+        except sqlite3.Error as e:
+            raise BackupError(f"The backup doesn't fit the database: {e}") from e
+        return counts
 
     # ------------------------------------------------------------ rankings
     def ranking(self, team: str) -> Ranking:

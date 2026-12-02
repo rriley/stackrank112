@@ -70,6 +70,8 @@ example.com {
    4. **Final list**: generate it, then fine-tune it by dragging. Moves that break an order both teams agreed on are flagged in red; orders that came from only one team are flagged in amber. These are warnings only, and your moves are always kept. You can add horizontal lines with comments between ranks, such as grade cutoffs. Click the small *+* between two ranks to add one, drag a line by its handle, and click its text to edit. Export as CSV or as a full JSON snapshot. In the CSV, `section` holds the comment of the nearest line above each project.
    5. **Finalize**: tick *Finalize* on the final-list page to release the list to both teams. They see it under *Final list*: rank, title, Andrew ID, mentor and your comment lines, but no notes or original ranks. The list is locked while it's released. Untick *Finalize* to hide it from the teams and edit it again. Uploading a new project list or resetting withdraws the release.
 
+**Backups**: *Setup → Backup → Download backup* saves everything (projects, both teams' rankings, notes and history, and all merge work) as a JSON file named with the time it was made, such as `stackrank-backup-2026-12-02_153000Z.json` (UTC). *Restore* replaces all current data with a backup's; if anything exists you must type **RESTORE** to confirm. A file that isn't a valid backup is rejected and nothing changes. Teams' open pages reload to the restored state.
+
 Every decision and answer can be undone. If a team is unlocked and changes its ranking after the final list was generated, the final page shows that it's out of date and offers to regenerate it.
 
 ## Development
